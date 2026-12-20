@@ -216,6 +216,7 @@ def test_func_jvp_bypasses_cache():
     assert torch.equal(tan, ref)
 
 
+@pytest.mark.skipif(not hasattr(torch.jit, "trace"), reason="torch 2.16 took torch.jit.trace out")
 @pytest.mark.filterwarnings("ignore::torch.jit.TracerWarning")
 @pytest.mark.filterwarnings("ignore:`torch.jit.trace` is deprecated:DeprecationWarning")
 def test_jit_trace_bypasses_cache():

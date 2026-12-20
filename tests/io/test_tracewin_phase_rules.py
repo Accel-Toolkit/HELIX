@@ -18,6 +18,7 @@ one MEBT's deck the second buncher gave 41 keV where TraceWin has 0.12 keV.  The
 f(z) = sin(2 pi z/L) sin^2(pi z/L) on the axis, as a 1-D map and as its axisymmetric 3-D expansion (E0 cos, B0 sin).
 """
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -152,7 +153,7 @@ END
 def test_a_map_that_starts_before_its_group(deck, engine, tmp_path):
     """SUPERPOSE_MAP -60: the beam enters that map 60 mm inside.  Its phase is still the one at its own start:
     TraceWin gains 9.36 keV (H-), where 30 deg at the group's entrance would lose 10.91 keV."""
-    (tmp_path / "early.dat").write_text(EARLY.format(maps=deck.rsplit("/", 1)[0]))
+    (tmp_path / "early.dat").write_text(EARLY.format(maps=Path(deck).parent))
     lat = parse_tracewin(str(tmp_path / "early.dat"))[0]
     assert _after_each_cavity(engine, lat, -1)[0] == pytest.approx(2.271310e-3 * MASS_TW, abs=5e-6)
 
@@ -305,7 +306,7 @@ def test_both_charges_are_identical_but_for_p_1(deck, engine, tmp_path):
     """Without the P = 1 maps TraceWin's two runs agree to the last digit; so must HELIX's, matrices included."""
     lines = [ln for ln in LINE.splitlines(keepends=True) if not ln.rstrip().endswith(("rf1d 1", "rf3d 1"))]
     p = tmp_path / "p0.dat"
-    p.write_text("".join(lines).format(maps=deck.rsplit("/", 1)[0]))
+    p.write_text("".join(lines).format(maps=Path(deck).parent))
     lat = parse_tracewin(str(p))[0]
     minus, plus = (_after_each_cavity(engine, lat, q) for q in (-1, 1))
     np.testing.assert_allclose(minus[:-1], plus[:-1], rtol=1e-13)
@@ -353,7 +354,7 @@ def test_the_synchronous_phase_of_a_bare_map_is_the_one_set_sync_phase_takes(dec
     for charge in (-1, 1):
         a = reference_at(lat, _ref(charge), i)
         phi_s = synchronous_phase_deg(lat.elements[i], a)
-        text = (f"FIELD_MAP_PATH {deck.rsplit('/', 1)[0]}\nFREQ 162.5\nSET_SYNC_PHASE\n"
+        text = (f"FIELD_MAP_PATH {Path(deck).parent}\nFREQ 162.5\nSET_SYNC_PHASE\n"
                 f"FIELD_MAP 7700 240 {phi_s!r} 20 0.5 0.5 0 0 rf3d 0\nEND\n")
         (tmp_path / "s.dat").write_text(text)
         sync = parse_tracewin(str(tmp_path / "s.dat"))[0]
