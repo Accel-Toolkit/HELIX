@@ -607,7 +607,7 @@ lattice has no element of that type.
 | Dipole field \|B\| | `Bρ/\|ρ\|` (hard-edge) | dipoles (`BEND`) | T |
 | Dipole ∫B·dl | `B·L = Bρ·θ` | dipoles (`BEND`) | T·m |
 | Floor plan (survey) | design-trajectory geometry | whole lattice | m |
-| Synchronous phase | `φ_s` | RF / field-map elements, RFQ cells | deg |
+| Synchronous phase | `φ_s` | RF / field-map elements, RFQ cells; for a `FIELD_MAP` without `SET_SYNC_PHASE` and a `GAP` with `P = 1`, the phase it worked at in the run shown | deg |
 
 **∫B²·dz** is the energy-independent measure of a solenoid's transverse
 focusing strength: the solenoid focusing parameter is

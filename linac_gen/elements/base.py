@@ -144,10 +144,21 @@ class FieldMapElement(Element):
     _z_n = 0                  # steps of _z_unit taken since _z_base
     _last_z_entry = None      # entry position (mm) of the last step (backtrack replay)
     _Z_REBASE_RTOL = 1e-9     # step lengths closer than this are the same length
+    _rephase_at_entrance = 0.0    # a SET_BEAM_PHASE_ERROR correction the map was entered with (deg)
+    _flight_deg = 0.0             # in a group: the flight to this map's start, at the speed of its entrance (deg)
 
     @abstractmethod
     def track_rk4(self, beam, ds: float) -> None:
         ...
+
+    def _mark_entrance(self, ref, clock: float | None = None) -> None:
+        """Record the clock ``ref`` enters at (``clock``: another one than its own
+        now), and the correction of a SET_BEAM_PHASE_ERROR card in force on it: what
+        the phase counts from, and what ``elements.phase_hold`` reads."""
+        self._phi_s_at_entrance = ref.phi_s if clock is None else clock
+        rephase = float(getattr(ref, "rf_rephase", 0.0))
+        if rephase != self._rephase_at_entrance:
+            self._rephase_at_entrance = rephase
 
     def _advance_z_cursor(self, ds: float) -> float:
         """Map-local position (mm) where this ``ds`` step begins; counts the step.

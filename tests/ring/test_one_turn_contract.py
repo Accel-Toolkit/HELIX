@@ -149,7 +149,11 @@ def test_an_h_minus_lattice_matches_helix_with_its_charge():
     lat.add(Quadrupole(name="q", length=300.0, gradient=2.5))
     lat.add(Steerer(name="st", by_l=0.001, bx_l=-0.002))
     lat.add(RFGap(name="rf", voltage=0.2 / 22, phase=-90.0, frequency=44.7044096))
+    # a gap of a TraceWin GAP card takes |q|: the proton's kick, in the ring too
+    lat.add(RFGap(name="card", voltage=0.2 / 22, phase=-90.0, frequency=44.7044096, abs_charge=True))
     assert _check_elements(lat, href, species="H-") == len(lat.elements)
+    rl = compile_ring(lat, RingReference.from_kinetic("H-", 800.0), lattice_species="H-", lattice_energy=800.0)
+    assert [np.sign(c["voltage_mv"]) for c in rl.cavities] == [-1.0, 1.0]
 
 
 def test_vertical_negative_tilted_and_shifted_elements_match_helix():

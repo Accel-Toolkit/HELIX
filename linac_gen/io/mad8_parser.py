@@ -1752,6 +1752,7 @@ def parse_mad8(filepath: str, strict: bool = False, brho=None,
     # the beam the magnets were converted with — scans that re-parse the file
     # (GUI convergence tab) must use it, not whatever the Beam tab says later
     lattice.mad8_import_beam = {"species": ref.species.name, "energy": ref.w_kin}
+    lattice.reference_charge = int(ref.species.charge)
 
     metadata = {
         "title": root,

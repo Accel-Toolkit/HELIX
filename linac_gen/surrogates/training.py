@@ -89,6 +89,8 @@ def _at_element_frequency(element, ref) -> None:
     propagate = getattr(element, "_propagate_frequency_to_ref", None)
     if propagate is not None:
         propagate(ref)
+    if hasattr(ref, "f_beam"):      # an NCELLS with P = 1: its θs in the cavity's degrees
+        ref.f_beam = ref.frequency
 
 
 def _worker_compute_one(args):

@@ -173,6 +173,7 @@ def test_unmodelled_degrees_of_freedom_are_reported():
     (Dipole(name="rolled", angle=5.0, rho=5000.0, tilt_deg=0.5), "rolled bend"),
     (MatrixElement(name="m", matrix=np.eye(6) + np.eye(6, k=5) * 0.1), "longitudinal plane"),
     (MatrixElement(name="m2", matrix=np.diag([2.0, 1.0, 1.0, 1.0, 1.0, 1.0])), "not symplectic"),
+    (RFGap(name="abs", voltage=0.01, phase=-90.0, frequency=44.7, p_flag=1), "'abs' has an absolute phase"),
 ])
 def test_elements_ring_mode_cannot_track_are_refused(element, match):
     with pytest.raises(RingCompileError, match=match):

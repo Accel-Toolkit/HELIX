@@ -1808,7 +1808,8 @@ def _train_summary_data(res) -> dict:
         out = {"first": float(w[0]), "last": float(w[-1]),
                "min": float(w.min()), "max": float(w.max())}
         if w_design is not None:
-            # Signed dW = W_exit - W_design (loading droop is negative).
+            # Signed dW = W_exit - W_design: negative behind one loaded cavity;
+            # cavities further on push a late bunch back, either way.
             out["w_design_MeV"] = float(w_design)
             out["dw_min_keV"] = float((w.min() - w_design) * 1e3)
             out["dw_max_keV"] = float((w.max() - w_design) * 1e3)

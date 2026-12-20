@@ -36,6 +36,11 @@ class Lattice:
         # Global Gaussian truncation (``ERROR_GAUSSIAN_CUT_OFF σ``); 0 = no
         # truncation (use ErrorDef.cutoff defaults instead).
         self.error_cutoff: float = 0.0
+        # Charge state of the beam an importer (MAD-X, MAD8, lattix) converted
+        # the strengths for; None for a TraceWin deck or a lattice built by
+        # hand.  The TraceWin writer reads it: an ``RFGap`` that takes
+        # the signed charge is half a turn off its GAP card for a negative one.
+        self.reference_charge: int | None = None
 
     def add(self, element: Element) -> None:
         self.elements.append(element)

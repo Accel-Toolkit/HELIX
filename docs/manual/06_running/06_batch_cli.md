@@ -73,7 +73,9 @@ project file as the baseline, and vary only what changes from the shell.
 | **Convergence / PIC** | step density, grid, kernel, backend | `--nx 64` · `--step1 100` · `--sc green_kind=point` (the single-push drift option and the RFQ solver come from the project file's `drift_single_push` and `rfq_solver` keys) |
 
 An **element selector** is `NAME.attr` (the element whose `.name` is
-`NAME`) or `@N.attr` (the N-th element, 1-based, over `lattice.elements`).
+`NAME`) or `@N.attr` (the N-th element, 1-based, over `lattice.elements`);
+`@N.J.attr` is the J-th map, in card order, of a `SUPERPOSE_MAP` group that is
+the N-th element.
 
 ## Output
 

@@ -13,6 +13,7 @@ import pytest
 
 from linac_gen.reliability.campaign import ReliabilityCampaign
 from linac_gen.reliability.jobs import export_job, import_results
+from linac_gen.reliability.pins import PHASE_RULES
 from linac_gen.reliability.spec import (PRESETS, ReliabilitySpec, default_spec, load_spec,
                                         save_spec, spec_sha256)
 from linac_gen.reliability.summary import read_csv
@@ -95,6 +96,26 @@ def test_create_plans_every_leg_and_run_completes(campaign):
         assert (c.dir / name).exists(), name
     pins = json.loads((c.dir / "pins.json").read_text())
     assert set(pins["env"]["kinds"]) == {"GAP_001", "GAP_002", "GAP_003", "GAP_004"}
+
+
+@pytest.mark.parametrize("species", ["proton", "H-"])
+def test_a_campaign_older_than_the_phase_rules_takes_no_run_that_does_not_belong(tmp_path, species):
+    """HELIX until 1.24.1 slowed H- down in a GAP card at -30 deg: such a campaign is not continued.  One whose cavities
+    it read as now (thin gaps, protons) is, and a campaign made since says so in pins.json."""
+    legs = {"faults": True, "imperfections": False, "foil": False, "availability": False}
+    spec = _spec(_demo_copy(tmp_path), legs=legs, classes=["S5"], beam={"species": species})
+    made = ReliabilityCampaign.create(tmp_path / "run", spec)
+    made._check_phase_rules()
+    pins = json.loads((made.dir / "pins.json").read_text())
+    assert pins.pop("phase_rules") == PHASE_RULES
+    (made.dir / "pins.json").write_text(json.dumps(pins))
+    old = ReliabilityCampaign.load(made.dir)
+    assert old.status()["faults"]["total"] > 0                        # it can still be read
+    if species == "proton":
+        old._check_phase_rules()
+    else:
+        with pytest.raises(RuntimeError, match="made by HELIX 1.24.1 or older.*'GAP_001'"):
+            old.run(serial=True)
 
 
 def test_fault_leg_deltas_criticality_and_brackets(campaign):

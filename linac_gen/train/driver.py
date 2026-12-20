@@ -15,8 +15,11 @@ import warnings
 
 from linac_gen.core.simulation import Simulation
 from linac_gen.distributions.factory import create_beam
+from linac_gen.elements.phase_hold import each_place_its_own, held_cavities, held_pins
 from linac_gen.train.config import TrainConfig
 from linac_gen.train.results import TrainResults
+
+_MISSING = object()
 
 
 def _chain_hooks(hooks):
@@ -145,7 +148,6 @@ class TrainRunner:
         self._last_pic = None
         if self._direct_sc:
             self._check_direct_sc_config(sc_config)
-        self._warn_if_freq_jumps_without_cards()
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -202,69 +204,25 @@ class TrainRunner:
         self._last_pic = pic
 
     # ------------------------------------------------------------------
-    def _warn_if_freq_jumps_without_cards(self) -> None:
-        """Arrival-time observables need FREQ-card-driven clock rescales
-        (lattice_commands.Freq); the per-element fallback leaves ref.phi_s
-        in old-frequency degrees.  Warn once if the deck relies on it."""
-        from linac_gen.elements.lattice_commands import Freq
-
-        f_run = None
-        fallback_jump = False
-        for el in self.lattice.elements:
-            if isinstance(el, Freq):
-                f_run = float(el.frequency_mhz)
-                continue
-            f_el = float(getattr(el, "frequency", 0.0) or
-                         getattr(el, "frequency_mhz", 0.0) or 0.0)
-            if f_el <= 0.0:
-                continue
-            # Magnetic-only field maps carry the parse-time frequency as
-            # inert metadata — only elements with an electric channel can
-            # move the clock.
-            has_e = getattr(el, "_has_electric_channel", None)
-            if has_e is not None and not has_e():
-                continue
-            if f_run is None:
-                f_run = f_el
-            elif abs(f_el - f_run) > 1e-9:
-                fallback_jump = True
-                f_run = f_el
-        if fallback_jump:
-            warnings.warn(
-                "train mode: this lattice changes RF frequency without a "
-                "FREQ card; the reference phase clock (ref.phi_s) will not "
-                "be rescaled there and bunch ARRIVAL-TIME observables "
-                "across that boundary are unreliable (per-bunch dynamics "
-                "are unaffected)", stacklevel=2)
-
-    # ------------------------------------------------------------------
-    def _pinnable_cavities(self):
-        def _walk(elems):
-            for el in elems:
-                kids = getattr(el, "children", None)
-                if kids:
-                    # SuperposedFieldMap: (z, child) pairs
-                    _walk_children = [c for _z, c in kids]
-                    yield from _walk(_walk_children)
-                if (getattr(el, "p_flag", 0) == 1
-                        or getattr(el, "sync_phase", False)):
-                    if hasattr(el, "sync_phase_pin"):
-                        yield el
-        yield from _walk(self.lattice.elements)
-
     def _run_design_pass(self, results: TrainResults,
                          force: bool = False) -> None:
-        """One nominal pass to let lazy SET_SYNC_PHASE calibration run,
-        then pin psi on every calibrated cavity so bunch passes reuse the
-        DESIGN operating point (and skip the iterative probe).  Pins are
-        RUNNER-SCOPED: run() clears every pin it set in a finally block,
+        """One nominal pass, after which every cavity is held as that pass
+        left it (``elements.phase_hold``): a calibrated one keeps its psi,
+        so bunch passes reuse the DESIGN operating point (and skip the
+        iterative probe), and all keep the RF clock they were reached at —
+        a bunch that arrives late finds their phase off by the delay.  Pins
+        are RUNNER-SCOPED: run() clears every pin it set in a finally block,
         so a train can never contaminate later normal runs on the shared
         lattice (a stale pin at a different energy was measured to
         sign-flip a cavity's energy gain — adversarial review K2).
 
         ``force`` runs the pass even with nothing to pin or load — the
         fast driver (M3) always needs W_design_exit for its ledger."""
-        cavs = list(self._pinnable_cavities())
+        cavs = list(held_cavities(self.lattice))
+        # Only beam loading makes a bunch late: without it every bunch comes as
+        # the design bunch does, and only a calibration is worth a pass to hold.
+        if self._loading is None:
+            cavs = [c for c in cavs if c[2] == "psi"]
         if not force and not cavs and self._loading is None \
                 and self._hom is None:
             return
@@ -278,28 +236,30 @@ class TrainRunner:
         if self._hom is not None:
             self._hom.end_design_pass(self.lattice)
         results.design_result = res
-        n_pinned = 0
-        index_of = {id(e): i for i, e in enumerate(self.lattice.elements)}
-        for el in cavs:
-            psi = getattr(el, "_sync_offset_deg", None)
-            if psi is not None and el.sync_phase_pin is None:
-                el.sync_phase_pin = float(psi)
-                self._pins_set.append(el)
-                name = getattr(el, "name", repr(el))
-                results.pins[name] = float(psi)
-                idx = index_of.get(id(el))
-                if idx is None:
-                    # SuperposedFieldMap CHILD — not addressable by the
-                    # top-level @index/NAME override selectors; the M6
-                    # replay refuses loudly when this list is non-empty.
-                    results.pins_unindexed.append(name)
-                else:
-                    results.pin_by_index[idx] = float(psi)
-                n_pinned += 1
-        if cavs and n_pinned == 0:
+        n_held = 0
+        for selector, el, kind in cavs:
+            held = held_pins(el, kind)
+            if held is None:
+                continue                # not reached
+            n_held += 1
+            for pin, value in held:
+                if self._loading is None and pin != "sync_phase_pin":
+                    continue
+                mine = getattr(el, pin) is None
+                if mine:
+                    self._pins_set.append((el, pin, el.__dict__.get(pin, _MISSING)))
+                    setattr(el, pin, value)
+                else:                   # held by the caller: a replay has to know
+                    value = getattr(el, pin)
+                results.pin_overrides.append((f"{selector}.{pin}", value))
+                if mine and (pin, value) == held[0] and not isinstance(value, str):
+                    results.pins[getattr(el, "name", selector)] = value
+                    if pin == "sync_phase_pin" and "." not in selector:
+                        results.pin_by_index[int(selector[1:]) - 1] = value
+        if cavs and n_held == 0:
             warnings.warn(
-                "train mode: design pass calibrated no SET_SYNC_PHASE "
-                "cavities (none reached?) — pins not set", stacklevel=2)
+                "train mode: the design pass reached no cavity — pins not "
+                "set", stacklevel=2)
 
     # ------------------------------------------------------------------
     def _make_beam(self, slot: int):
@@ -361,6 +321,10 @@ class TrainRunner:
         results.sc_config = self.sc_config
         results.lattice = self.lattice
         results.lattice_path = self.lattice_path
+        with each_place_its_own(self.lattice):
+            return self._run(results)
+
+    def _run(self, results: TrainResults) -> TrainResults:
         try:
             self._run_design_pass(results)
             self._run_bunches(results)
@@ -391,8 +355,11 @@ class TrainRunner:
             # leave a train run exactly as it entered — clear every pin
             # THIS runner set (and only those), even on abort/exception,
             # and zero any beam-loading perturbation on the slots.
-            for el in self._pins_set:
-                el.sync_phase_pin = None
+            for el, pin, old in reversed(self._pins_set):
+                if old is _MISSING:
+                    el.__dict__.pop(pin, None)
+                else:
+                    setattr(el, pin, old)
             self._pins_set.clear()
             if self._loading is not None:
                 self._loading.restore_design(self.lattice)

@@ -230,6 +230,11 @@ py::array_t<double> interp3_multi(
 //   kick     x' = x' + charge * (fE*Ex + fB*(y'0*1e-3*Bz - By)) * 1e3
 //            y' = y' + charge * (fE*Ey + fB*(Bx - x'0*1e-3*Bz)) * 1e3
 //                                       (x'0, y'0: angles before the step)
+//            turn (a static magnetic map): t = 0.5 * (charge * (fB*Bz)),
+//            c = (1 - t*t) / (1 + t*t), s = (2*t) / (1 + t*t),
+//            x' = (c*x' + s*y') + charge * (fE*Ex - fB*By) * 1e3,
+//            y' = (-s*x' + c*y') + charge * (fE*Ey + fB*Bx) * 1e3
+//                                       (x', y' after the damping)
 //   drift    x = x + x' * ds_m;  y = y + y' * ds_m
 // The phasors (cos / sin of each particle's phase) come in from numpy, so
 // no transcendental function is evaluated here.  Built without FP
@@ -245,7 +250,8 @@ void kd_step(py::array particles, py::array idx_in,
              double charge, double ds_m, double dW_ref,
              bool do_damp, double damp_denom,
              bool do_slip, double slip,
-             bool do_kick, double factor_E, double factor_B)
+             bool do_kick, double factor_E, double factor_B,
+             bool turn)
 {
     if (particles.ndim() != 2 || particles.shape(1) != 6
         || !py::isinstance<py::array_t<double>>(particles)
@@ -360,12 +366,29 @@ void kd_step(py::array particles, py::array idx_in,
         }
         if (do_slip) p[4] = p[4] + slip * p[5];
         if (do_kick) {
-            const double dxp = charge * (factor_E * Ex
-                                         + factor_B * (yp_rad * Bz - By));
-            const double dyp = charge * (factor_E * Ey
-                                         + factor_B * (Bx - xp_rad * Bz));
-            p[1] = p[1] + dxp * 1e3;
-            p[3] = p[3] + dyp * 1e3;
+            if (turn) {
+                // static magnetic map: the B_z turn as an exact (Cayley,
+                // Boris) rotation of the post-damping angles, then the E and
+                // B_perp kicks -- field_map.bz_turn and the numpy step, the
+                // same expressions in the same order
+                const double t = 0.5 * (charge * (factor_B * Bz));
+                const double tt = t * t;
+                const double den = 1.0 + tt;
+                const double c = (1.0 - tt) / den;
+                const double s = (2.0 * t) / den;
+                const double ax = charge * (factor_E * Ex - factor_B * By);
+                const double ay = charge * (factor_E * Ey + factor_B * Bx);
+                const double xq = p[1], yq = p[3];
+                p[1] = (c * xq + s * yq) + ax * 1e3;
+                p[3] = (-s * xq + c * yq) + ay * 1e3;
+            } else {
+                const double dxp = charge * (factor_E * Ex
+                                             + factor_B * (yp_rad * Bz - By));
+                const double dyp = charge * (factor_E * Ey
+                                             + factor_B * (Bx - xp_rad * Bz));
+                p[1] = p[1] + dxp * 1e3;
+                p[3] = p[3] + dyp * 1e3;
+            }
         }
         p[0] = p[0] + p[1] * ds_m;
         p[2] = p[2] + p[3] * ds_m;
@@ -391,7 +414,7 @@ void fm1d_step(py::array particles, py::array idx_in, py::array rs_in,
                py::list channels, double charge, double ds_m, double dW_ref,
                bool do_damp, double damp_denom, bool do_slip, double slip,
                bool do_kick, double factor_E, double factor_B,
-               double team_particles) {
+               double team_particles, bool turn) {
     if (particles.ndim() != 2 || particles.shape(1) != 6
         || !py::isinstance<py::array_t<double>>(particles)
         || !(particles.flags() & py::array::c_style)
@@ -489,14 +512,31 @@ void fm1d_step(py::array particles, py::array idx_in, py::array rs_in,
         }
         if (do_slip) p[4] = p[4] + slip * p[5];
         if (do_kick) {
-            const double xp_rad = p[1] * 1e-3;     // after the damping
-            const double yp_rad = p[3] * 1e-3;
-            const double dxp = charge * (factor_E * Ex
-                                         + factor_B * (yp_rad * Bz - By));
-            const double dyp = charge * (factor_E * Ey
-                                         + factor_B * (Bx - xp_rad * Bz));
-            p[1] = p[1] + dxp * 1e3;
-            p[3] = p[3] + dyp * 1e3;
+            if (turn) {
+                // static magnetic map: the B_z turn as an exact (Cayley,
+                // Boris) rotation of the post-damping angles, then the E and
+                // B_perp kicks -- field_map.bz_turn and the numpy step, the
+                // same expressions in the same order
+                const double t = 0.5 * (charge * (factor_B * Bz));
+                const double tt = t * t;
+                const double den = 1.0 + tt;
+                const double c = (1.0 - tt) / den;
+                const double s = (2.0 * t) / den;
+                const double ax = charge * (factor_E * Ex - factor_B * By);
+                const double ay = charge * (factor_E * Ey + factor_B * Bx);
+                const double xq = p[1], yq = p[3];
+                p[1] = (c * xq + s * yq) + ax * 1e3;
+                p[3] = (-s * xq + c * yq) + ay * 1e3;
+            } else {
+                const double xp_rad = p[1] * 1e-3;     // after the damping
+                const double yp_rad = p[3] * 1e-3;
+                const double dxp = charge * (factor_E * Ex
+                                             + factor_B * (yp_rad * Bz - By));
+                const double dyp = charge * (factor_E * Ey
+                                             + factor_B * (Bx - xp_rad * Bz));
+                p[1] = p[1] + dxp * 1e3;
+                p[3] = p[3] + dyp * 1e3;
+            }
         }
         p[0] = p[0] + p[1] * ds_m;
         p[2] = p[2] + p[3] * ds_m;
@@ -724,18 +764,21 @@ PYBIND11_MODULE(_fieldmap_kernels, m) {
           py::arg("channels"), py::arg("charge"), py::arg("ds_m"),
           py::arg("dW_ref"), py::arg("do_damp"), py::arg("damp_denom"),
           py::arg("do_slip"), py::arg("slip"), py::arg("do_kick"),
-          py::arg("factor_E"), py::arg("factor_B"));
+          py::arg("factor_E"), py::arg("factor_B"), py::arg("turn") = false);
     m.def("fm1d_step", &fm1d_step,
           py::arg("particles"), py::arg("idx"), py::arg("rs"),
           py::arg("channels"), py::arg("charge"), py::arg("ds_m"),
           py::arg("dW_ref"), py::arg("do_damp"), py::arg("damp_denom"),
           py::arg("do_slip"), py::arg("slip"), py::arg("do_kick"),
           py::arg("factor_E"), py::arg("factor_B"),
-          py::arg("team_particles") = 1500.0);
+          py::arg("team_particles") = 1500.0, py::arg("turn") = false);
     m.def("curved_rk4_steps", &curved_rk4_steps,
           py::arg("particles"), py::arg("frames"), py::arg("ds"),
           py::arg("n_steps"), py::arg("packs"), py::arg("kq"),
           py::arg("inv_beta"), py::arg("inv_beta_ref"), py::arg("c_phi"));
+    // kd_step / fm1d_step take turn= (the exact B_z turn of static magnetic
+    // maps, field_map.bz_turn); a module built before it has no such flag
+    m.attr("bz_turn") = true;
     m.def("set_num_threads", &helix::set_num_threads, py::arg("n"),
           "Threads for this module's OpenMP loops (0 = the OpenMP default)");
     m.def("get_num_threads", &helix::num_threads,

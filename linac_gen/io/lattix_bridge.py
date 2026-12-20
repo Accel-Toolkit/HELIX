@@ -228,6 +228,7 @@ def parse_with_lattix(path, *, species: str | None = None, w_kin: float | None =
     # the pole faces lattix makes separate elements: the bends record them
     from linac_gen.elements.dipole import link_pole_faces
     link_pole_faces(hlat.elements)
+    hlat.reference_charge = int(particle.charge)
     return hlat, meta
 
 

@@ -43,6 +43,7 @@ def _ref_fingerprint(ref: ReferenceParticle) -> tuple:
         round(float(ref.phi_s), 9),
         round(float(getattr(ref, "rf_shift", 0.0)), 9),        # SET_BEAM_PHASE_ERROR
         round(float(getattr(ref, "rf_rephase", 0.0)), 9),
+        round(float(getattr(ref, "f_beam", 0.0)), 12),         # GAP with P = 1
     )
 
 

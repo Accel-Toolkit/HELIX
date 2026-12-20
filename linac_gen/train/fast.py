@@ -10,30 +10,21 @@ equivalence: phasor histories, applied slot values and per-bunch exit
 energies of a lossless tracked train match to float tolerance.
 
 The DESIGN PASS is one tracked pass through the M2 machinery
-(``begin_design_pass``/``end_design_pass``, psi-pinning, prior
-snapshot): it measures per-cavity dW_design and derives V_design/phi_s
-exactly as the tracked mode does.  Fast mode runs it even with no bound
-cavities — the ledger needs W_design_exit.
+(``begin_design_pass``/``end_design_pass``, the pins that hold the
+cavities, prior snapshot): it measures per-cavity dW_design and derives
+V_design/phi_s exactly as the tracked mode does.  Fast mode runs it even
+with no bound cavities — the ledger needs W_design_exit.
 
 Model scope (the documented approximations):
 
-* **Centroid energy ledger** — per-bunch exit energy
-      W_exit(k) = W_design_exit
-                + sum_cav [ A_cav (1+vr_k) cos(phi_s + po_k) - dW_design ]
-  with (vr_k, po_k) the cavity's registry-frame loading for bunch k
-  (``bunch_passage`` output, i.e. q_e|V_tot,k|cos(phi_eff,k) minus the
-  design term) and A_cav = dW_design / cos(phi_s) the measured gain
-  amplitude — exact for elements whose energy gain is separable as
-  V_eff cos(phi_eff) (thin RFGap), first order for field maps / NCells.
-  When |cos(phi_s)| < 1e-6 (pure buncher — only reachable with a
-  sidecar ``v_design_MV``) the ledger falls back to
-  A_cav = q_species * v_design_MV, reading the sidecar voltage as the
-  effective (q V T) voltage.
-* **No time-of-flight feedback**: a bunch's energy error at one cavity
-  does not shift its arrival phase at downstream cavities.  (For
-  p_flag=0 RFGaps the tracked mode has no such coupling either — the
-  phase is the prescribed synchronous phase — so equivalence there is
-  exact; see the FREQ-jump anchor test.)
+* **Centroid ledger** (:mod:`linac_gen.train.ledger`) — the energy of
+  each bunch and its delay against the design bunch, from cavity to
+  cavity.  A bunch that has lost energy reaches the next cavities late
+  and finds their phases off by the delay, as in the tracked mode, the
+  cavities without a sidecar entry included.  Exact for thin gaps with
+  drifts and magnets between them; in field maps and NCells the cosine
+  of the phase is kept and the rest is first order in the deviations
+  from the design bunch.
 * **Loss-free**: every bunch carries charge I/f_bunch (the tracked mode
   uses macro_charge_for(beam) * n_alive — identical while nothing is
   lost).  Lossy trains need the tracked or (M6) hybrid mode.
@@ -72,14 +63,15 @@ Model scope (the documented approximations):
 """
 from __future__ import annotations
 
-import math
 import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from linac_gen.elements.phase_hold import phase_sense
 from linac_gen.pic.macrocharge import macro_charge_coulombs
-from linac_gen.train.driver import TrainRunner
+from linac_gen.train.driver import TrainRunner, _chain_hooks
+from linac_gen.train.ledger import BunchLedger
 
 
 @dataclass(eq=False)     # ndarray fields: identity compare, not elementwise
@@ -177,7 +169,7 @@ class FastPulseRunner(TrainRunner):
     """Per-slot recursion over the full pattern (mode="fast").
 
     Reuses the whole TrainRunner lifecycle — construction validation,
-    prior snapshot, design pass with psi-pinning, teardown restore —
+    prior snapshot, design pass that holds the cavities, teardown restore —
     and replaces only the per-bunch stage: no tracking, one
     ``bunch_passage`` per cavity per filled slot.
     """
@@ -202,52 +194,28 @@ class FastPulseRunner(TrainRunner):
         self._record_slots = (frozenset(int(s) for s in record_slots)
                               if record_slots else frozenset())
         self.slot_records: dict[int, dict] = {}
+        self._ledger = None
         super().__init__(lattice, beam_config, train_config,
                          sc_config=sc_config, **kwargs)
+        if self._loading is not None:
+            self._ledger = BunchLedger()
 
     # ------------------------------------------------------------------
     def _run_design_pass(self, results) -> None:
         # Fast mode ALWAYS needs the design pass: W_design_exit anchors
         # the ledger even when no cavity is bound (beam_loading off).
         super()._run_design_pass(results, force=True)
+        if self._ledger is not None:
+            self._ledger.build(self.lattice,
+                               [idx for (idx, _n), _st in self._registry.items()])
 
-    # ------------------------------------------------------------------
-    def _ledger_amplitudes(self, items):
-        """Per-cavity gain amplitude A_cav [MeV] with A cos(phi_s) ==
-        dW_design (measured), so the ledger reproduces the tracked
-        element response exactly where the gain is separable."""
-        from linac_gen.cli.common import build_ref
-        q_sign = float(build_ref(self.beam_config).species.charge)
-        amp = np.empty(len(items))
-        for j, ((idx, _name), st) in enumerate(items):
-            c = math.cos(math.radians(st.phi_s_deg))
-            if abs(c) >= 1e-6 and st.dw_design_MeV != 0.0:
-                amp[j] = st.dw_design_MeV / c
-            else:
-                # Pure buncher (sidecar-pinned v_design at a zero-crossing
-                # phase), where the measured-gain route is singular.  The
-                # effective SIGN depends on how the phase was established:
-                #  - psi-CALIBRATED (SET_SYNC_PHASE -> sync_phase_pin from
-                #    the design pass): the calibration absorbs the species
-                #    charge -- the cavity delivers phi_s as specified for
-                #    the ACTUAL beam, so the effective amplitude is
-                #    +v_design regardless of species (the same convention
-                #    that makes measured dW_design/cos(phi_s) species-
-                #    free).  q*V here flips dW(po) for negative species:
-                #    the tracked PIP-II MEBT bunchers (H-) respond
-                #    +A sin(po) at phi_s=-90 while q*V gave -A sin(po).
-                #  - PRESCRIBED phase (p_flag=0 RFGap, uncalibrated
-                #    maps): the raw law dW = q V T cos(phi) applies
-                #    verbatim, so the species sign stays.
-                el = self.lattice.elements[idx]
-                calibrated = getattr(el, "sync_phase_pin", None) is not None
-                if not calibrated:
-                    calibrated = any(
-                        getattr(ch, "sync_phase_pin", None) is not None
-                        for ch in (getattr(el, "children", None) or ()))
-                amp[j] = (st.v_design_MV if calibrated
-                          else q_sign * st.v_design_MV)
-        return amp
+    def _hook_kwargs(self):
+        out = super()._hook_kwargs()
+        if self._ledger is not None:            # the ledger records the line
+            for which in ("element_entry_hook", "element_exit_hook"):
+                out[which] = _chain_hooks(
+                    [getattr(self._ledger, which.removeprefix("element_")), out[which]])
+        return out
 
     def _run_bunches(self, results) -> None:
         slots = self.train.pattern.filled_slots
@@ -262,10 +230,9 @@ class FastPulseRunner(TrainRunner):
         states = [st for _key, st in items]
         priors = ([mgr._priors.get(key, (0.0, 0.0)) for key, _st in items]
                   if mgr is not None else [(0.0, 0.0)] * ncav)
-        amp = (self._ledger_amplitudes(items)
-               if (ncav and mgr is not None) else np.zeros(ncav))
-        dwd = np.array([st.dw_design_MeV for st in states])
-        phis = np.array([st.phi_s_deg for st in states])
+        # (a P = 1 NCELLS or GAP counts its own phase the other way)
+        senses = [phase_sense(self.lattice.elements[idx]) for idx, _name in keys]
+        ledger = self._ledger
         # Loss-free fast-mode bunch charge = I/f_bunch (single source of
         # truth for the convention; tracked mode: macro_charge * n_alive).
         q_bunch = macro_charge_coulombs(self.beam_config.current,
@@ -277,7 +244,6 @@ class FastPulseRunner(TrainRunner):
         vb_hist = np.empty((ncav, n_hist), complex)
         hist_slot = np.empty(n_hist, np.int64)
         w_exit = np.full(n, w_design_exit)
-        cos, rad = math.cos, math.radians
 
         # ---- dipole-HOM centroid model (M4; see module docstring) ----
         hom_idx = ([j for j in range(ncav) if states[j].hom]
@@ -324,22 +290,22 @@ class FastPulseRunner(TrainRunner):
                         slot, {"loading": {}, "hom": {}})
                     if self._record_slots and slot in self._record_slots
                     else None)
-            w = w_design_exit
+            late = dw = 0.0         # against the design bunch: deg, MeV
             if n_hom:
                 dx = dxp = dy = dyp = 0.0
                 k_hom = 0
             for j in range(ncav):
                 st = states[j]
                 if mgr is not None:
-                    r_vr, r_po = mgr.bunch_passage(st, slot, q_bunch)
-                    w += amp[j] * (1.0 + r_vr) * cos(rad(phis[j] + r_po)) \
-                        - dwd[j]
+                    late, dw, late_rf = ledger.to_cavity(j, late, dw)
+                    r_vr, r_po = mgr.bunch_passage(st, slot, q_bunch, late_rf)
+                    late, dw = ledger.through_cavity(j, late, dw, r_vr, r_po)
                     if record or srec is not None:
                         vr0, po0 = priors[j]
                         # Prior composition — the same law as the tracked
                         # entry hook (compose, never clobber).
                         vr_app = (1.0 + r_vr) * (1.0 + vr0) - 1.0
-                        po_app = po0 + r_po
+                        po_app = po0 + senses[j] * r_po
                         if record:
                             hi = i // stride
                             vr_hist[j, hi] = vr_app
@@ -375,7 +341,9 @@ class FastPulseRunner(TrainRunner):
                         for mi, h in enumerate(st.hom):
                             hw[mi, hi] = h.w
                     k_hom += 1
-            w_exit[i] = w
+            if mgr is not None:
+                late, dw = ledger.to_end(late, dw)
+            w_exit[i] = w_design_exit + dw
             n_done = i + 1
             if self.progress_callback is not None and \
                     (n_done % 4096 == 0 or n_done == n):

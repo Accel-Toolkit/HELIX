@@ -140,6 +140,23 @@ def test_custom_sets():
 
 
 # ---- criticality ------------------------------------------------------
+@pytest.mark.parametrize("emit", [float("nan"), float("inf"), 0.3e9])
+def test_a_diverged_envelope_is_a_lost_beam_and_ranks_first(emit):
+    """Behind a cavity whose phase is off the envelope grows without bound: NaN counted as no growth at all, so the
+    worst cases ranked below a quadrupole failure."""
+    from linac_gen.reliability.observables import criticality_rule
+    base = {"emit_nx": 0.3, "emit_ny": 0.3, "emit_nz": 0.5, "ref_w_kin": 800.0}
+    bad = {"emit_nx": 0.3, "emit_ny": emit, "emit_nz": 0.5, "ref_w_kin": 12.0}
+    quad = {"emit_nx": 6.0, "emit_ny": 6.0, "emit_nz": 0.5, "ref_w_kin": 800.0}
+    score, terms, lost = criticality_score(base, bad)
+    worst_kept, _, kept_lost = criticality_score(base, quad)
+    assert lost and not kept_lost and score > 1e5 > worst_kept > 30.0 and math.isfinite(score)
+    assert terms["emit_x"] == 0.0 and terms["emit_y"] == pytest.approx(1e6)
+    # the study's rule sees it without its energy term too
+    for row, critical in ((bad, True), (base, False)):
+        assert criticality_rule(base, dict(row, ref_w_kin=800.0), {"energy_pct": None})[0] is critical
+
+
 def test_criticality_monotonic_and_none_safe():
     base = {"transmission": 100.0, "emit_nx": 1.0, "emit_ny": 1.0,
             "emit_nz": 1.0, "ref_w_kin": 10.0}

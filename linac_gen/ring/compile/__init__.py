@@ -877,13 +877,19 @@ class _Builder:
 
     # ---- RF ---------------------------------------------------------------------
     def _cavity(self, e):
+        if getattr(e, "p_flag", 0) == 1:
+            raise RingCompileError(
+                f"cavity {e.name!r} has an absolute phase (a GAP card with P = 1), counted on a "
+                "linac's clock from the start of the line — a ring cavity's counts from the "
+                "synchronous particle: set P = 0 and that phase")
         self._begin(e, 0.0)
         # (the energy gain of the lattice's beam: its charge signs the
         # voltage, as the signed rigidity signs the magnets and as RFGap's
-        # charge * V does)
+        # charge * V does; a TraceWin GAP card's gap takes |q|: no sign)
         ttf = getattr(e, "ttf", None)
         v = float(e.voltage) * (1.0 + float(getattr(e, "voltage_rel", 0.0) or 0.0)) \
-            * (1.0 if ttf is None else float(ttf)) * math.copysign(1.0, self.brho)
+            * (1.0 if ttf is None else float(ttf)) \
+            * (1.0 if getattr(e, "abs_charge", False) else math.copysign(1.0, self.brho))
         lag = float(e.phase) + float(getattr(e, "phase_offset", 0.0) or 0.0) + 90.0
         f_hz = (float(e.frequency) + float(getattr(e, "frequency_offset", 0.0) or 0.0)) * 1e6
         h = getattr(e, "harmonic", None)

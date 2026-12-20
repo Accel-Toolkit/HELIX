@@ -42,6 +42,33 @@ from linac_gen.tracking.rk4 import numerical_jacobian_batched
 # Ensures B[T] × _C_LIGHT is numerically equivalent to E[MV/m].
 _C_LIGHT = 299.792458
 
+
+def has_static_b(channels) -> bool:
+    """True when one of *channels* (``Channel`` members) is a static magnetic
+    field -- a solenoid, corrector or other magnet map.  The B_z turn of such
+    a map is applied as an exact rotation (:func:`bz_turn`); maps with
+    electric and RF channels only keep the explicit kick, bit for bit."""
+    return any(ch.is_magnetic and ch.is_static for ch in channels)
+
+
+def bz_turn(theta):
+    """(c, s) of the B_z turn of (x', y') in one slice, as an exact rotation.
+
+    ``theta = q * factor_B * B_z`` (rad) is the turn that the explicit kick
+    x' += theta y', y' -= theta x' applies to first order; that kick also
+    stretches (x', y') by sqrt(1 + theta**2) every slice, a first-order error
+    that adds up through a solenoid.  The Cayley (Boris) form
+    x'' = c x' + s y', y'' = -s x' + c y' with t = theta / 2,
+    c = (1 - t**2) / (1 + t**2), s = 2 t / (1 + t**2) keeps the length of
+    (x', y') exactly and turns by 2 atan(theta / 2) = theta - theta**3 / 12 + ...
+    It uses no transcendental function, so the compiled steps
+    (csrc/fieldmap_kernels.cpp: kd_step, fm1d_step) give the same bits.
+    Works on floats and numpy arrays."""
+    t = 0.5 * theta
+    tt = t * t
+    den = 1.0 + tt
+    return (1.0 - tt) / den, (2.0 * t) / den
+
 # The particle part of a slice of a 1-D on-axis map (geometry 1) in the
 # compiled kernel (linac_gen._fieldmap_kernels.fm1d_step), bit for bit,
 # on the HELIX thread setting; LINAC_GEN_FIELDMAP1D_KERNEL=0, or a module
@@ -71,6 +98,24 @@ def _fm1d_lookup():
             sync_kernels()
         _fm1d_kernel = kernel
     return kernel or None
+
+
+_BZ_TURN_KERNEL = None
+
+
+def _kernel_has_bz_turn() -> bool:
+    """True when the compiled module applies the exact B_z turn (its steps
+    take ``turn=``); a module built before it has no ``bz_turn`` attribute.
+    A failed import is not cached: on macOS the module loads only after
+    torch."""
+    global _BZ_TURN_KERNEL
+    if _BZ_TURN_KERNEL is None:
+        try:
+            import linac_gen._fieldmap_kernels as _k
+        except ImportError:
+            return False
+        _BZ_TURN_KERNEL = bool(getattr(_k, "bz_turn", False))
+    return _BZ_TURN_KERNEL
 
 
 def _bilinear_2d(Fz_grid: np.ndarray, r_axis: np.ndarray, z_axis: np.ndarray,
@@ -124,6 +169,70 @@ def _normalize_2d_grid(grid: np.ndarray, r_axis: np.ndarray,
 from linac_gen.elements.mixins import Misalignment, FieldError
 
 
+# How a field map's ``phase`` sets the phase of its RF channels: its ``p_flag``.  The
+# numbers are HELIX's own; the P of a TraceWin FIELD_MAP card is read and written
+# through ``p_flag_of_card`` and ``card_p``.
+P_CLOCK = 0       # added to the line's running clock ``ref.phi_s``, signed charge (card P = 1)
+P_SYNC = 1        # the synchronous phase (SET_SYNC_PHASE)
+P_ENTRANCE = 2    # the RF phase as the reference enters the map, |q| (card P = 0)
+
+
+def has_rf_channel(channels) -> bool:
+    """Whether a map has a channel its ``phase`` acts on (RF E or RF B)."""
+    return any(not ch.is_static for ch in channels)
+
+
+def p_flag_of_card(p: int) -> int:
+    """``p_flag`` of an RF map whose TraceWin card has ``P = p`` and no
+    SET_SYNC_PHASE before it."""
+    return P_CLOCK if int(p) == 1 else P_ENTRANCE
+
+
+def card_p(p_flag: int) -> int:
+    """The ``P`` a TraceWin card of an RF map with this ``p_flag`` carries.  A
+    SET_SYNC_PHASE card before it decides for ``P_SYNC`` (TraceWin then ignores P)."""
+    return 0 if int(p_flag) == P_ENTRANCE else 1
+
+
+def clock_slip_deg(pin: float | None, at_entrance: float, ref) -> float:
+    """How far a cavity held on the RF clock of a design pass is off for a reference
+    that enters it at the clock ``at_entrance``, within half a turn.  ``pin`` is the
+    clock it was entered at on that pass; None, a cavity that is not held: 0.  What
+    ``RFGap._operating_phase`` does for a thin gap.  Below 1e-6 deg it is the rounding
+    of the clock (a group's later maps are reached in other steps by its matrices than
+    by its reference): 0, so that the design run itself stays bit-identical."""
+    if pin is None:
+        return 0.0
+    slip = at_entrance + float(getattr(ref, "rf_rephase", 0.0)) - float(pin)
+    slip = (slip + 180.0) % 360.0 - 180.0
+    return slip if abs(slip) > 1e-6 else 0.0
+
+
+def synchronous_phase_deg(fmap, ref) -> float | None:
+    """The synchronous phase (deg, 0 = crest) an RF map works at for a reference that
+    enters it in the state ``ref``, on the map's clock: the phase of its voltage
+    integral, which SET_SYNC_PHASE sets and TraceWin lists.  Nothing on the map or
+    ``ref`` changes.  None for a map with no RF electric field or no voltage."""
+    if not any(ch.is_electric and not ch.is_static for ch in fmap.field_data.channels):
+        return None
+    entrance = fmap.effective_phase + float(getattr(ref, "rf_shift", 0.0))
+    if fmap.p_flag == P_SYNC:
+        entrance += clock_slip_deg(fmap.sync_clock_pin, ref.phi_s, ref)
+        if fmap.sync_phase_pin is None:
+            return entrance                         # (calibrated for this reference)
+        entrance -= float(fmap.sync_phase_pin)
+    elif fmap.p_flag == P_ENTRANCE:
+        entrance += 180.0 if ref.species.charge < 0 else 0.0
+        entrance += clock_slip_deg(fmap.sync_phase_pin, ref.phi_s, ref)
+    else:
+        entrance += ref.phi_s + float(getattr(ref, "rf_rephase", 0.0))
+    re_v, im_v = fmap._probe_voltage_integral(ref, entrance)
+    if re_v == 0.0 and im_v == 0.0:
+        return None
+    phi = entrance + float(np.rad2deg(np.arctan2(im_v, re_v)))
+    return (phi + 180.0) % 360.0 - 180.0
+
+
 class FieldMap(FieldMapBase, Misalignment, FieldError):
     """Element tracked through an external field map.
 
@@ -158,7 +267,8 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
     n_steps : int
         Number of integration sub-steps.
     p_flag : int
-        Phase reference flag (0 = relative, not yet fully implemented).
+        How ``phase`` sets the RF phase: ``P_CLOCK`` (0, the default), ``P_SYNC``
+        (1) or ``P_ENTRANCE`` (2) -- see :meth:`_phi_sync_rad`.
     """
 
     # Matrix-affecting params for the opt-in `get_element_matrix(cache=)`
@@ -170,7 +280,15 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         "length", "scale", "phase", "phase_offset",
         "frequency", "frequency_offset",
         "ke", "kb", "ki", "ka", "voltage_rel", "n_steps", "p_flag",
+        "sync_phase_pin", "sync_clock_pin",
     )
+
+    # Frozen RF (reliability campaigns, linac_gen/reliability/pins.py): the clock
+    # this map was entered at on the design pass.  With it a cavity
+    # whose phase counts from the beam's arrival stays on the RF clock: a beam that
+    # arrives late finds its phase off by the delay.  None: not held.  (On a map of
+    # a group read from a P = 1 card: the flight to its start on that pass.)
+    sync_clock_pin: float | None = None
 
     # Multibunch hybrid-replay channel (linac_gen/train/replay.py):
     # static transverse HOM kick [mrad] consumed once at element ENTRY
@@ -322,10 +440,13 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
     def _phi_sync_rad(self, ref, phi_s_midpoint_deg: float) -> float:
         """Synchronous phase in radians at the slice midpoint.
 
-        * p_flag == 0 (relative): φ_sync = element.phase + phi_s_midpoint.
-        * p_flag == 1 (SET_SYNC_PHASE): use the scan-fit offset ψ
+        * ``P_CLOCK`` (0): φ_sync = element.phase + phi_s_midpoint, the line's
+          running clock -- what TraceWin does for a card with P = 1.
+        * ``P_SYNC`` (1, SET_SYNC_PHASE): use the scan-fit offset ψ
           pre-computed by :meth:`_calibrate_sync_phase`.
-              phi_sync_rad = (self.phase − ψ) + phi_s_midpoint.
+              phi_sync_rad = (self.phase − ψ) + (phi_s_midpoint − its value at the entrance).
+        * ``P_ENTRANCE`` (2): φ_sync = element.phase + (phi_s_midpoint − its value at
+          the entrance), + 180° for a negative charge -- a TraceWin card with P = 0.
         """
         # SET_BEAM_PHASE_ERROR: its RF shift on the phase the beam sees; its
         # correction on the clock, read here only where the clock itself is
@@ -333,7 +454,17 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         if self.p_flag == 1:
             offset = getattr(self, "_sync_offset_deg", None) or 0.0
             internal = phi_s_midpoint_deg - self._phi_s_at_entrance
+            if self.sync_clock_pin is not None:
+                internal += clock_slip_deg(self.sync_clock_pin, self._phi_s_at_entrance, ref)
             return (self.effective_phase - offset + internal + shift) * (np.pi / 180.0)
+        if self.p_flag == P_ENTRANCE:
+            # TraceWin's P = 0: the phase is the RF phase as the reference enters the
+            # map, whatever its arrival, and the RF force takes |q| -- for a negative
+            # charge half a turn on the signed q(E + v x B) used everywhere here
+            internal = phi_s_midpoint_deg - self._phi_s_at_entrance
+            flip = 180.0 if ref.species.charge < 0 else 0.0
+            slip = clock_slip_deg(self.sync_phase_pin, self._phi_s_at_entrance, ref)
+            return (self.effective_phase + internal + shift + flip + slip) * (np.pi / 180.0)
         rephase = float(getattr(ref, "rf_rephase", 0.0))
         return (self.effective_phase + phi_s_midpoint_deg + rephase + shift) * (np.pi / 180.0)
 
@@ -607,7 +738,7 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
             # Propagate cavity frequency to ref BEFORE calibration (FREQ-
             # jump correctness — see field_map_3d._track_kd for rationale).
             self._propagate_frequency_to_ref(ref)
-            self._phi_s_at_entrance = ref.phi_s
+            self._mark_entrance(ref)
             if self.p_flag == 1 and self._sync_offset_deg is None:
                 self._calibrate_sync_phase(ref)
 
@@ -745,19 +876,30 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
             # B contribution: Δx' = q·Δs·(y'·Bz − By)·c / (γβ·mc²)
             factor_B = ds_m * _C_LIGHT / (gamma * beta * mass_MeV)
 
-            xp_rad = beam.particles[alive, 1] * 1e-3  # mrad → rad
-            yp_rad = beam.particles[alive, 3] * 1e-3
+            if has_static_b(self.field_data.channels):
+                # Static magnetic map: the B_z turn as an exact rotation of
+                # the (post-damping) angles, then the E and B_perp kicks.
+                c, s = bz_turn(charge_num * (factor_B * Bz_tot))
+                ax = charge_num * (factor_E * Ex_tot - factor_B * By_tot)
+                ay = charge_num * (factor_E * Ey_tot + factor_B * Bx_tot)
+                xp = beam.particles[alive, 1]
+                yp = beam.particles[alive, 3]
+                beam.particles[alive, 1] = (c * xp + s * yp) + ax * 1e3
+                beam.particles[alive, 3] = (-s * xp + c * yp) + ay * 1e3
+            else:
+                xp_rad = beam.particles[alive, 1] * 1e-3  # mrad → rad
+                yp_rad = beam.particles[alive, 3] * 1e-3
 
-            dxp_rad = charge_num * (
-                factor_E * Ex_tot
-                + factor_B * (yp_rad * Bz_tot - By_tot)
-            )
-            dyp_rad = charge_num * (
-                factor_E * Ey_tot
-                + factor_B * (Bx_tot - xp_rad * Bz_tot)
-            )
-            beam.particles[alive, 1] += dxp_rad * 1e3  # rad → mrad
-            beam.particles[alive, 3] += dyp_rad * 1e3
+                dxp_rad = charge_num * (
+                    factor_E * Ex_tot
+                    + factor_B * (yp_rad * Bz_tot - By_tot)
+                )
+                dyp_rad = charge_num * (
+                    factor_E * Ey_tot
+                    + factor_B * (Bx_tot - xp_rad * Bz_tot)
+                )
+                beam.particles[alive, 1] += dxp_rad * 1e3  # rad → mrad
+                beam.particles[alive, 3] += dyp_rad * 1e3
 
         # ---- Drift -----------------------------------------------------
         beam.particles[alive, 0] += beam.particles[alive, 1] * ds_m
@@ -790,6 +932,9 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         channels = list(self.field_data.channels.items())
         if not channels or any(ch.geometry != 1 for _, ch in channels):
             return False
+        turn = has_static_b(self.field_data.channels)
+        if turn and not _kernel_has_bz_turn():
+            return False            # a module built before the exact B_z turn
         idx = np.flatnonzero(alive)
         xs = P[idx, 0]
         ys = P[idx, 2]
@@ -825,7 +970,8 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
                             * mass_MeV * wavelength)) if do_slip else 0.0,
             do_kick,
             ds_m / (gamma * beta * beta * mass_MeV) if do_kick else 0.0,
-            ds_m * _C_LIGHT / (gamma * beta * mass_MeV) if do_kick else 0.0)
+            ds_m * _C_LIGHT / (gamma * beta * mass_MeV) if do_kick else 0.0,
+            **({"turn": True} if turn else {}))
         return True
 
     # ------------------------------------------------------------------ #
@@ -865,7 +1011,9 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         un-drifting (angles are unchanged after the kick), the phase
         slip used the already-updated ΔW (so it un-applies with the
         current column), and the transverse kick is a 2×2 linear system
-        in (x′, y′) with det = 1 + a² ≥ 1.  Residual is float add/sub
+        in (x′, y′) with det = 1 + a² ≥ 1 -- for a map with a static
+        magnetic channel, a rotation (``bz_turn``) plus a shift, undone
+        with the transposed rotation.  Residual is float add/sub
         round-off (~1 ulp/step) — no iteration needed.
 
         Parameters mirror the forward call except:
@@ -987,14 +1135,24 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         if beta1 > 0 and gamma1 > 0:
             factor_E = ds_m / (gamma1 * beta1 * beta1 * mass_MeV)
             factor_B = ds_m * _C_LIGHT / (gamma1 * beta1 * mass_MeV)
-            a_coef = charge_num * factor_B * Bz_tot            # per particle
-            Cx = 1e3 * charge_num * (factor_E * Ex_tot - factor_B * By_tot)
-            Cy = 1e3 * charge_num * (factor_E * Ey_tot + factor_B * Bx_tot)
-            u = beam.particles[alive, 1] - Cx
-            v = beam.particles[alive, 3] - Cy
-            det = 1.0 + a_coef * a_coef
-            xp_d = (u - a_coef * v) / det
-            yp_d = (v + a_coef * u) / det
+            if has_static_b(self.field_data.channels):
+                # forward: x'+ = (c x'_d + s y'_d) + Ax, y'+ = (-s x'_d + c y'_d) + Ay
+                c, s = bz_turn(charge_num * (factor_B * Bz_tot))
+                u = beam.particles[alive, 1] - (charge_num * (
+                    factor_E * Ex_tot - factor_B * By_tot)) * 1e3
+                v = beam.particles[alive, 3] - (charge_num * (
+                    factor_E * Ey_tot + factor_B * Bx_tot)) * 1e3
+                xp_d = c * u - s * v
+                yp_d = s * u + c * v
+            else:
+                a_coef = charge_num * factor_B * Bz_tot        # per particle
+                Cx = 1e3 * charge_num * (factor_E * Ex_tot - factor_B * By_tot)
+                Cy = 1e3 * charge_num * (factor_E * Ey_tot + factor_B * Bx_tot)
+                u = beam.particles[alive, 1] - Cx
+                v = beam.particles[alive, 3] - Cy
+                det = 1.0 + a_coef * a_coef
+                xp_d = (u - a_coef * v) / det
+                yp_d = (v + a_coef * u) / det
         else:
             xp_d = beam.particles[alive, 1]
             yp_d = beam.particles[alive, 3]
@@ -1032,7 +1190,7 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         # only maps, so solenoids don't clobber ref.frequency).
         self._propagate_frequency_to_ref(ref)
         # Snapshot entrance phase for p_flag=1 / SET_SYNC_PHASE mode.
-        self._phi_s_at_entrance = ref.phi_s
+        self._mark_entrance(ref)
         if self.p_flag == 1 and self._sync_offset_deg is None:
             self._calibrate_sync_phase(ref)
 
@@ -1106,6 +1264,9 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         ds = length_slice / n_sub
         ds_m = ds * 1e-3
 
+        if z_from_mm <= 0.0:
+            # a walk from the entrance: the clock the map is entered at
+            self._mark_entrance(ref)
         # p_flag=1 lazy-calibration guard: if we're advancing without a
         # prior advance_ref/track_rk4 having triggered it, do so now.
         if self.p_flag == 1 and self._sync_offset_deg is None:

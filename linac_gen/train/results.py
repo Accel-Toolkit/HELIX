@@ -30,7 +30,8 @@ On-disk schema (M7, ``schema_version`` = 1) — written by
     │   ├── summary/      slot,ordinal int64[] + per-bunch end-of-lattice
     │   │                 float64 columns (_SUMMARY_KEYS + mean_* centroid)
     │   ├── pins/         name/psi_deg (by cavity name), element_index/
-    │   │                 psi_by_index (top-level pins), unindexed_name
+    │   │                 psi_by_index (top-level pins), unindexed_name,
+    │   │                 selector/value (every pin, as a replay sets it)
     │   ├── cavity_state/ tracked-mode beam loading (physics.beam_loading,
     │   │   └── CAV_%03d/ mode="mp"): static attrs (name, element_index,
     │   │                 frequency_MHz, v_design_MV, phi_s_deg,
@@ -86,8 +87,11 @@ the M8 GUI surface — core takes no GUI dependency here.
 """
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
+from linac_gen.elements.phase_hold import PHASE_RULES
 from linac_gen.train.config import PulsePattern, TrainJitter, TrainPhysics
 
 #: On-disk train schema version (train.attrs["schema_version"]).
@@ -172,6 +176,11 @@ class TrainResults:
         # exist.
         self.pin_by_index: dict[int, float] = {}
         self.pins_unindexed: list[str] = []
+        # Every pin as the override that sets it ("@7.sync_phase_pin",
+        # "@9.2.sync_clock_pin", ...), maps of a group and the pins the caller
+        # had set included: what a replay applies.
+        self.pin_overrides: list[tuple[str, float | str]] = []
+        self.phase_rules: int = PHASE_RULES     # how this HELIX phases cavities
         # Tracked-mode applied ledgers (see BeamLoadingManager.applied /
         # HomManager.applied): (slot, element_index, name) -> values as
         # written/applied by the entry hooks.  Feed
@@ -279,6 +288,7 @@ class TrainResults:
             tc = self.config
             tr = f.create_group("train")
             tr.attrs["schema_version"] = int(TRAIN_SCHEMA_VERSION)
+            tr.attrs["phase_rules"] = int(self.phase_rules)
             tr.attrs["mode"] = str(self.mode)
             tr.attrs["bunch_frequency_MHz"] = float(tc.bunch_frequency_MHz)
             tr.attrs["n_slots"] = int(tc.pattern.n_slots)
@@ -328,7 +338,8 @@ class TrainResults:
             for k, v in self.summary().items():
                 sg.create_dataset(k, data=v)
             # ---- pins ------------------------------------------------
-            if self.pins or self.pin_by_index or self.pins_unindexed:
+            if self.pins or self.pin_by_index or self.pins_unindexed \
+                    or self.pin_overrides:
                 pg = tr.create_group("pins")
                 names = sorted(self.pins)
                 _write_str(pg, "name", names)
@@ -343,7 +354,14 @@ class TrainResults:
                     "psi_by_index",
                     data=np.asarray([self.pin_by_index[i] for i in idxs],
                                     np.float64))
-                _write_str(pg, "unindexed_name", self.pins_unindexed)
+                # (HELIX 1.24.1 and older replay ``psi_by_index`` alone, and refuse
+                # a file with unindexed names: those of the pins they do not know)
+                _write_str(pg, "unindexed_name", self.pins_unindexed or [
+                    s for s, _v in self.pin_overrides
+                    if not re.fullmatch(r"@\d+\.sync_phase_pin", s)])
+                _write_str(pg, "selector", [s for s, _v in self.pin_overrides])
+                _write_str(pg, "value", [v if isinstance(v, str) else repr(float(v))
+                                         for _s, v in self.pin_overrides])
             # ---- cavity_state/ (tracked beam loading) ----------------
             if self.cavity_table and tc.physics.beam_loading \
                     and self.mode == "mp":
@@ -607,6 +625,7 @@ def load_train_results(path: str) -> LoadedTrainResults:
         pins: dict = {}
         pin_by_index: dict = {}
         pins_unindexed: list = []
+        pin_overrides: list = []
         if "pins" in tr:
             pg = tr["pins"]
             names = [_as_str(n) for n in pg["name"].asstr()[:]] \
@@ -616,9 +635,17 @@ def load_train_results(path: str) -> LoadedTrainResults:
             for i, psi in zip(pg["element_index"][:],
                               pg["psi_by_index"][:]):
                 pin_by_index[int(i)] = float(psi)
-            if pg["unindexed_name"].shape[0]:
-                pins_unindexed = [_as_str(n)
-                                  for n in pg["unindexed_name"].asstr()[:]]
+            if "selector" in pg:
+                for s, v in zip(pg["selector"].asstr()[:], pg["value"].asstr()[:],
+                                strict=True) if pg["selector"].shape[0] else ():
+                    text = _as_str(v)
+                    pin_overrides.append((_as_str(s), text if _as_str(s).endswith(".cells_pin") else float(text)))
+            else:                       # a file older than the clock pins
+                if pg["unindexed_name"].shape[0]:
+                    pins_unindexed = [_as_str(n)
+                                      for n in pg["unindexed_name"].asstr()[:]]
+                pin_overrides = [(f"@{i + 1}.sync_phase_pin", psi)
+                                 for i, psi in sorted(pin_by_index.items())]
         # ---- cavity_state / hom (tracked ledgers) --------------------
         applied_loading: dict = {}
         v_beam_loading: dict = {}
@@ -701,6 +728,7 @@ def load_train_results(path: str) -> LoadedTrainResults:
                 beam_config[k] = v.item() if hasattr(v, "item") else v
         return LoadedTrainResults(
             schema_version=int(a["schema_version"]),
+            phase_rules=int(a.get("phase_rules", 1)),
             run_type=_as_str(prov.get("run_type", "train")),
             mode=_as_str(a["mode"]),
             bunch_frequency_MHz=float(a["bunch_frequency_MHz"]),
@@ -725,7 +753,7 @@ def load_train_results(path: str) -> LoadedTrainResults:
             bunch_results=[bunches.get(s) for s in slots],
             design_result=None,
             pins=pins, pin_by_index=pin_by_index,
-            pins_unindexed=pins_unindexed,
+            pins_unindexed=pins_unindexed, pin_overrides=pin_overrides,
             applied_loading=applied_loading,
             v_beam_loading=v_beam_loading,
             applied_hom=applied_hom, hom_w=hom_w,

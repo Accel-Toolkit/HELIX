@@ -125,6 +125,21 @@ def _nc_surrogate(el, *, swept=True):
     return _surrogate(el, np.eye(6), train_frequency_mhz=F_NC, train_phi_s_deg=PHI_T, **params)
 
 
+def test_theta_counts_in_degrees_of_the_beams_frequency():
+    """The card's θs (P = 1) is multiplied by the cavity's frequency over the beam's, as TraceWin does; the weights
+    hold it in the cavity's degrees.  An error's degrees are the cavity's."""
+    half = _at(F_NC, phi_s=PHI_T)
+    half.f_beam = F_NC / 2
+    surr = _nc_surrogate(_ncells(theta=-30.0))
+    assert surr._make_input(half)[3] == pytest.approx(-60.0, abs=1e-9)
+    np.testing.assert_allclose(_native(_ncells(theta=-30.0), half), _nc_native(theta=-60.0), rtol=0, atol=1e-12)
+    surr._wrapped.phase_offset = 5.0
+    assert surr._make_input(half)[3] == pytest.approx(-55.0, abs=1e-9)
+    assert "not swept" in _nc_surrogate(_ncells(theta=-30.0), swept=False)._folds(half)[1]
+    for el in (_ncells(theta=-30.0, p_flag=0), _ncells(theta=-30.0, sync=True)):      # (no clock to count on)
+        assert _nc_surrogate(el)._folds(half) == ([], None)
+
+
 @pytest.mark.parametrize("theta, phi, want", [(-30.0, PHI_T + 40.0, -70.0),
                                               (-30.0, PHI_T + 250.0, 80.0),
                                               (170.0, PHI_T - 20.0, -170.0)])

@@ -36,6 +36,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from linac_gen.core.reference import per_beam_degree
 from linac_gen.elements.base import FieldMapElement
 from linac_gen.parallel.threads import sync_torch as _sync_torch
 
@@ -562,9 +563,10 @@ def determinant_error(native: np.ndarray, other: np.ndarray) -> float:
     determinants, ``other`` against ``native``.  The emittances follow them (ε_out = |det| ε_in
     for the 4-D transverse and the longitudinal emittance); the 2x2 transverse blocks alone
     are no invariant where the planes couple (a solenoid's are cos²θ of it).  Against the
-    native map, not against p_in/p_out: a native solenoid map misses that by itself (its
-    magnetic kick is not area-preserving, about 1.5e-3 at the 0.2 mm step), and the check is
-    of the weights, not of the integrator.  NaN when either map holds a non-finite entry."""
+    native map, not against p_in/p_out: the check is of the weights, not of the integrator
+    (before 2026-12-14 a native solenoid map also missed p_in/p_out by about 1.5e-3 at the
+    0.2 mm step: its B_z kick was not area-preserving; field_map.bz_turn made it a rotation).
+    NaN when either map holds a non-finite entry."""
     a = np.asarray(native, dtype=np.float64)
     b = np.asarray(other, dtype=np.float64)
     if not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
@@ -1082,21 +1084,22 @@ class SurrogateFieldMap(FieldMapElement, nn.Module):
         that does not depend on it.  φ_s is not an input, and metadata built in memory
         says nothing about φ_s at training.
 
-        * A field map whose ``p_flag`` is not 1 has a field that follows the running
-          phase where the RF drives it, so its map depends on phase + φ_s only:
-          ("phase", +1).
+        * A field map on the line's clock (its ``p_flag`` neither ``P_SYNC`` nor
+          ``P_ENTRANCE``) has a field that follows the running phase where the RF
+          drives it, so its map depends on phase + φ_s only: ("phase", +1).
         * An ``NCELLS`` with P=1 fires each gap at φ_s − θs, so its map depends on
           φ_s − θs only: ("theta_s_deg", −1).  Its P=0 and P=2 count from its first
           gap, and SET_SYNC_PHASE calibrates at entry: those maps do not depend on φ_s.
         """
-        from linac_gen.elements.field_map import FieldMap
+        from linac_gen.elements.field_map import P_ENTRANCE, P_SYNC, FieldMap
         from linac_gen.elements.field_map_3d import FieldMap3D
         from linac_gen.elements.ncells import NCells
         meta = self.metadata
         if not (meta.train_frequency_mhz > 0 or meta.legacy_weights):
             return None
         w = self._wrapped
-        if (isinstance(w, (FieldMap, FieldMap3D)) and getattr(w, "p_flag", 1) != 1
+        if (isinstance(w, (FieldMap, FieldMap3D))
+                and getattr(w, "p_flag", P_SYNC) not in (P_SYNC, P_ENTRANCE)
                 and self._rf_driven()):
             return ("phase", 1.0)
         if (isinstance(w, NCells) and w.p_flag == 1 and not w.sync_phase
@@ -1110,18 +1113,19 @@ class SurrogateFieldMap(FieldMapElement, nn.Module):
         be folded, its input not swept.  The weights hold the map of the design element:
 
         * a field map the RF drives fires at ``phase + phase_offset``, plus the RF shift
-          where its field follows the running phase; at ``p_flag`` 1 its calibration reads
+          where it is not calibrated; at ``p_flag`` 1 its calibration reads
           the phase with the offset but without the shift, which no input stands for (a
           shift of 5° is 2e-5 off a phase change), so a shift refuses;
           ``frequency_offset`` adds to ``frequency``; a map the RF does not drive takes
           neither.  ``voltage_rel`` scales ``ke`` and ``kb`` alike, so it goes into
           ``scale``, or else into each of ``ke`` and ``kb`` that acts;
         * an ``NCELLS`` fires at ``theta_s_deg + phase_offset`` plus the RF shift, or
-          minus it with P=1 (which counts θs the other way); under ``SET_SYNC_PHASE`` the
+          minus it with P=1 (which counts θs the other way, in degrees of the beam's
+          frequency); under ``SET_SYNC_PHASE`` the
           calibration reads θs without them, and ``voltage_rel`` scales its gap
           voltages, which no input stands for: those refuse.
         """
-        from linac_gen.elements.field_map import FieldMap
+        from linac_gen.elements.field_map import P_ENTRANCE, P_SYNC, FieldMap
         from linac_gen.elements.field_map_3d import FieldMap3D
         from linac_gen.elements.ncells import NCells
         w, names, key = self._wrapped, self._param_names, self.metadata.element_key
@@ -1138,7 +1142,12 @@ class SurrogateFieldMap(FieldMapElement, nn.Module):
             if driven and calibrated and shift != 0.0:
                 return [], (f"surrogate '{key}': the RF shift of SET_BEAM_PHASE_ERROR comes after "
                             "its p_flag 1 calibration, which no input stands for")
-            if driven and calibrated and getattr(w, "sync_phase_pin", None) is not None:
+            pinned = driven and (getattr(w, "sync_phase_pin", None) is not None
+                                 or getattr(w, "sync_clock_pin", None) is not None)
+            if pinned and getattr(w, "p_flag", P_SYNC) == P_ENTRANCE:
+                return [], (f"surrogate '{key}': its phase is held on the clock of the design pass "
+                            "(a bunch train, a frozen reliability pin), which no input stands for")
+            if pinned and calibrated:
                 # train mode and frozen reliability pins keep a calibration taken once, while
                 # every training sample was calibrated afresh: the weights hold that map only
                 # where the pin was taken, which an error or another entrance energy leaves
@@ -1168,6 +1177,9 @@ class SurrogateFieldMap(FieldMapElement, nn.Module):
                     return unswept(f"its frequency_offset is {df:+.6g} MHz", "frequency")
                 folds.append(("frequency", "add", df))
         elif isinstance(w, NCells):
+            if w.sync_clock_pin is not None:
+                return [], (f"surrogate '{key}': its phase is held on the clock of the design pass "
+                            "(a frozen reliability pin), which no input stands for")
             if w.voltage_rel != 0.0:
                 return [], (f"surrogate '{key}': its voltage_rel is {w.voltage_rel:+.6g}, which "
                             "scales the NCELLS gap voltages and no input stands for")
@@ -1177,6 +1189,14 @@ class SurrogateFieldMap(FieldMapElement, nn.Module):
                                 "without its phase_offset or the RF shift, which no input "
                                 "stands for")
             else:
+                # with P=1 the card's θs counts in degrees of the beam's frequency, the input
+                # in the cavity's
+                k = per_beam_degree(ref, w.frequency_mhz) if w.p_flag == 1 else 1.0
+                if k != 1.0:
+                    if "theta_s_deg" not in names:
+                        return unswept(f"its θs (P = 1) counts in degrees of the beam's "
+                                       f"{ref.f_beam:g} MHz", "theta_s_deg")
+                    folds.append(("theta_s_deg", "mul", k))
                 dth = w.phase_offset + (-shift if w.p_flag == 1 else shift)
                 if dth != 0.0:
                     if "theta_s_deg" not in names:
@@ -1275,7 +1295,9 @@ class SurrogateFieldMap(FieldMapElement, nn.Module):
         if meta.accuracy_check is None:
             with _CHECK_LOCK:
                 if meta.accuracy_check is None:
-                    self._run_accuracy_check(own, x)
+                    at = own.copy()             # the inputs are in the element's degrees
+                    at.f_beam = at.frequency
+                    self._run_accuracy_check(at, x)
         if meta.accuracy_check and not _refusals_suspended():
             return meta.accuracy_check
         return None
@@ -1692,7 +1714,7 @@ class SurrogateFieldMap(FieldMapElement, nn.Module):
         if hasattr(wrapped, "_step_idx"):
             wrapped._step_idx = 0
         if hasattr(wrapped, "_phi_s_at_entrance"):
-            wrapped._phi_s_at_entrance = ref.phi_s
+            wrapped._mark_entrance(ref)
         # NOTE: no lazy interpolator build is needed — FieldMap3D creates
         # ``_interpolators`` eagerly in __init__ via
         # ``_build_channel_interpolators(field_data)``.  (An old
@@ -1862,7 +1884,7 @@ class SurrogateFieldMap(FieldMapElement, nn.Module):
         Convention: [w_kin (MeV), beta, gamma, *param_values].
         ``param_values`` are read by name from the wrapped element
         (see ``self._param_names``).  A cavity whose field follows the running
-        phase (a field map whose ``p_flag`` is not 1) takes its ``phase`` input shifted
+        phase (a field map on the line's clock) takes its ``phase`` input shifted
         by how far ``phi_s``, at its entrance, is from the training's: the map depends on
         their sum alone.
         """

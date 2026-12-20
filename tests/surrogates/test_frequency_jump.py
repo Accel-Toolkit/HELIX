@@ -296,9 +296,10 @@ def test_a_surrogate_of_ncells_takes_the_factor_as_the_cavity_does():
     el = NCells("NC", mode=1, n_cells=6, beta_g=0.2, eot_v_per_m=2.0e6, theta_s_deg=-30.0,
                 aperture_mm=15.0, p_flag=1, frequency_mhz=325.0)
     ref = ReferenceParticle(species=PROTON, w_kin=5.0, frequency=162.5)
+    ref.f_beam = 325.0              # (θs of the card in the cavity's degrees: no input to change)
     r = ref.copy()
     _at_element_frequency(el, r)
-    assert r.frequency == 325.0
+    assert r.frequency == r.f_beam == 325.0
     target = el.fitted_matrix(r)
     assert np.linalg.det(target[4:6, 4:6]) == pytest.approx(1.0, rel=1e-9)
     surr = _pinned(el, target)

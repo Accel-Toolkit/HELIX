@@ -1442,7 +1442,8 @@ class SurrogatesTab(QWidget):
             r.phi_s = phi
         except (AttributeError, IndexError, ValueError, TypeError):
             # no result: the template's own, which matters only where the field follows it
-            if (getattr(element, "p_flag", 1) != 1
+            from linac_gen.elements.field_map import P_ENTRANCE, P_SYNC
+            if (getattr(element, "p_flag", P_SYNC) not in (P_SYNC, P_ENTRANCE)
                     and getattr(element, "_has_electric_channel", lambda: False)()):
                 self._status.setText(f"phase at the entrance of {element.name} not found: "
                                      "training at the template's")

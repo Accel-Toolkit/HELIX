@@ -38,6 +38,17 @@ def _f(v, default="-"):
     return str(v)
 
 
+def _map_phase(elem) -> str:
+    """A field map's phase with what it means: the synchronous phase, the RF phase
+    at the map's entrance, or a phase on the line's clock."""
+    from linac_gen.elements.field_map import P_ENTRANCE, P_SYNC, has_rf_channel
+    phase = f"{_f(getattr(elem, 'phase', None))}°"
+    if not has_rf_channel(elem.field_data.channels):
+        return f"φ={phase}"
+    kind = {P_SYNC: "φs", P_ENTRANCE: "φ(entrance)"}.get(elem.p_flag, "φ(absolute)")
+    return f"{kind}={phase}"
+
+
 def _card_for(elem) -> tuple[str, str]:
     """Return ``(keyword, args)`` for ``elem`` in TraceWin-style.
 
@@ -67,8 +78,9 @@ def _card_for(elem) -> tuple[str, str]:
     if type_name == "Edge":
         return "EDGE", f"β={_f(g('pole_rotation'))}rad  ρ={_f(g('rho'))}mm"
     if type_name == "RFGap":
+        kind = "φ(absolute)" if g("p_flag", 0) == 1 else "φ"
         return "GAP", (
-            f"V={_f(g('voltage'))}MV  φ={_f(g('phase'))}°  "
+            f"V={_f(g('voltage'))}MV  {kind}={_f(g('phase'))}°  "
             f"f={_f(g('frequency'))}MHz"
         )
     if type_name == "Steerer":
@@ -100,12 +112,12 @@ def _card_for(elem) -> tuple[str, str]:
     if type_name == "FieldMap":
         return "FIELD_MAP", (
             f"L={_f(g('length'))}mm  ke={_f(g('ke'))}  kb={_f(g('kb'))}  "
-            f"φ={_f(g('phase'))}°"
+            f"{_map_phase(elem)}"
         )
     if type_name == "FieldMap3D":
         return "FIELD_MAP3D", (
             f"L={_f(g('length'))}mm  ke={_f(g('ke'))}  kb={_f(g('kb'))}  "
-            f"φ={_f(g('phase'))}°  f={_f(g('frequency'))}MHz"
+            f"{_map_phase(elem)}  f={_f(g('frequency'))}MHz"
         )
     if type_name == "Foil":
         return "FOIL", (

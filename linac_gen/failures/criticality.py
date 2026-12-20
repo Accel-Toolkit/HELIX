@@ -21,10 +21,17 @@ DEFAULT_WEIGHTS = {
 }
 
 
+# The growth of an emittance at which a run no longer holds a beam: an envelope
+# behind a cavity whose phase is off grows without bound, to numbers that mean
+# nothing and in the end to inf or NaN.  The growth counts up to here.
+DIVERGED = 1e6
+
+
 def _growth(base, val) -> float:
-    if base is None or val is None or base <= 0:
+    if base is None or val is None or not math.isfinite(base) or base <= 0:
         return 0.0
-    return max(0.0, float(val) / float(base) - 1.0)
+    growth = float(val) / float(base) - 1.0
+    return min(max(0.0, growth), DIVERGED) if math.isfinite(growth) else DIVERGED
 
 
 def criticality_score(
@@ -34,7 +41,8 @@ def criticality_score(
 
     ``baseline`` / ``scn`` are ``_scan_metrics`` dicts (transmission, emit_x/y/z,
     ref_w_kin, …). ``beam_lost`` is True when MP transmission falls below
-    ``lost_threshold_pct`` or the exit energy is missing / NaN.
+    ``lost_threshold_pct``, the exit energy is missing / NaN, or an emittance
+    has diverged (:data:`DIVERGED`, inf or NaN).
     """
     w = {**DEFAULT_WEIGHTS, **(weights or {})}
     terms: dict[str, float] = {}
@@ -52,9 +60,10 @@ def criticality_score(
     # de-acceleration purely from reduced adiabatic damping, which would inflate
     # cavity-failure scores and double-count the energy term — and it would
     # disagree with the εn shown in the results table. εn isolates real dilution.
-    terms["emit_x"] = w["emit_x"] * _growth(baseline.get("emit_nx"), scn.get("emit_nx"))
-    terms["emit_y"] = w["emit_y"] * _growth(baseline.get("emit_ny"), scn.get("emit_ny"))
-    terms["emit_z"] = w["emit_z"] * _growth(baseline.get("emit_nz"), scn.get("emit_nz"))
+    for plane in "xyz":
+        growth = _growth(baseline.get(f"emit_n{plane}"), scn.get(f"emit_n{plane}"))
+        terms[f"emit_{plane}"] = w[f"emit_{plane}"] * growth
+        beam_lost = beam_lost or growth >= DIVERGED
 
     e0, e = baseline.get("ref_w_kin"), scn.get("ref_w_kin")
     if e0 is not None and e is not None and e0 > 0 and math.isfinite(e):

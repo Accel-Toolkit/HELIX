@@ -26,7 +26,7 @@ def _write(text: str, suffix=".dat") -> str:
 _GAP_DECK = """\
 FREQ 162.5
 DRIFT 100 20 0
-GAP 100 -30 0 1 0 0 0 0 1
+GAP 100 -30 0 2 0 0 0 0 1
 DRIFT 100 20 0
 END
 """

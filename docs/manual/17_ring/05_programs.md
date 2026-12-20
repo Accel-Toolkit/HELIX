@@ -32,7 +32,8 @@ turns before) and *E* its total energy:
 Each cavity then gives every particle V_k sin(φ_k − 2πfζ/(β0c)) and the
 reference V_k sin φ_k (with a phase table, its share of the program's gain:
 the reference follows the energy program).  A cavity whose voltage is
-negative — an H⁻ deck's, whose charge signs every voltage, or a deck's own
+negative — an H⁻ MAD-X deck's, whose charge signs every voltage (a TraceWin
+`GAP` card's gain takes |q| and has no such sign), or a deck's own
 sign — gives V_k sin(φ_k + π): the rule counts it with that offset, so the
 net voltage still gives the gain.  Every cavity must be at the ring's one
 harmonic: a ramp refuses cavities at other harmonics or at a fixed

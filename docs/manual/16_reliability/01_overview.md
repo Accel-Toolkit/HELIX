@@ -29,18 +29,29 @@ HELIX re-solves `SET_SYNC_PHASE` cavities on every run and applies a thin
 `GAP`'s deck phase as its synchronous phase, so a fault upstream is normally
 tracked with the downstream RF **ideally re-phased** — the optimistic bracket.
 A campaign also runs the pessimistic one, the machine **frozen as it was set
-before the fault**: every field-map cavity keeps the ψ its design pass
-calibrated and every thin gap the reference RF-clock phase it saw at its
-entrance (`sync_phase_pin`, harvested once per engine), so the slower reference
-of a faulted line shows up as a phase error at every cavity downstream.  The
-clock pin is in degrees at the reference frequency: a thin gap whose frequency
+before the fault**: every cavity keeps the RF clock at which the design pass
+reached it (harvested once per engine), so the slower reference of a faulted
+line shows up as a phase error at every cavity downstream.  A thin gap and a
+`FIELD_MAP` without `SET_SYNC_PHASE` (P = 0) hold that clock in
+`sync_phase_pin`; a cavity with `SET_SYNC_PHASE` holds its calibration ψ there
+and the clock in `sync_clock_pin`.  An `NCELLS` with `βg ≤ 0`, which sizes its
+cells to the beam, also keeps the cells of the design pass, in `cells_pin`.  The
+clock of a thin gap is in degrees at the reference frequency: a thin gap whose frequency
 differs from the reference clock's at its entrance (a per-element frequency
 jump with no `FREQ` card) is refused by the harvest, because the two engines
 switch the reference frequency at different points of such a jump.  The
 two nominal runs are bit-identical (the pin *is* the design pass); the fault
-cases differ — the frozen-phase deficit of an upstream cavity is usually
-*smaller* than the re-phased one on a negative-phase linac, because a late
-reference climbs the cosine towards the crest, until the slip overshoots it.
+cases differ.  Where the lost energy is small against the beam's, a late
+reference climbs the cosine towards the crest and gains a little more; where
+it is not, the delay exceeds the RF bucket and the rest of the linac no longer
+accelerates the beam.
+
+!!! warning "Frozen results of HELIX 1.24.1 and older"
+    Until then a frozen cavity with `SET_SYNC_PHASE` kept its ψ but followed the
+    late beam, so the frozen bracket of a field-map linac hardly lost energy: on
+    a linac of 123 cavities one cavity off near the front cost 0.08 MeV, and
+    costs 792 MeV.  Such a campaign can be read but takes no new runs: create it
+    again.
 
 ## Presets
 

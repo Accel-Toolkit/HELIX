@@ -464,6 +464,7 @@ def test_harmon_gives_the_ring_frequency(tmp_path):
     assert gap.frequency == pytest.approx(f, rel=1e-14)
     assert gap.harmonic == 7
     assert ref.frequency == pytest.approx(f, rel=1e-14)       # the 352.21 placeholder is replaced
+    assert ref.f_beam == ref.frequency
     assert any("RF frequency from HARMON=7" in w for w in meta["warnings"])
 
 
@@ -497,6 +498,7 @@ def test_harmon_overrides_freq_as_in_madx_track(tmp_path):
     phase = lambda f_mhz: math.sin(2 * math.pi * f_mhz * 1e6 * 0.5 / C_LIGHT)   # noqa: E731
     assert k_both / k_freq == pytest.approx(phase(gap.frequency) / phase(52.8), rel=1e-12)
     assert ref.frequency == pytest.approx(gap.frequency, rel=1e-14)   # (the reference follows)
+    assert ref.f_beam == ref.frequency
 
 
 def test_reference_frequency_is_not_taken_from_an_unused_deferred_cavity(tmp_path):

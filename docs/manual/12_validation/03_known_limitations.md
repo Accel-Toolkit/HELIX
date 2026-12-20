@@ -108,7 +108,7 @@ the RF phase of the cavities after it.  With `Dp`, each following cavity's beam 
 its phase `Dp` later; with `random_flag`, a draw within ±`Dp` that an error study makes
 per seed (a plain run shifts nothing, with a warning).  `Dp = 0` starts the cavities
 after it afresh: the shifts before it end, and in an error study the cavities that see
-the arrival (field maps with `p_flag` 0, `NCELLS` with P = 1, a gap held at a pinned
+the arrival (`FIELD_MAP`, `NCELLS` and `GAP` with P = 1, a gap held at a pinned
 clock) take the seed's correction.  That correction is the error-free arrival at the
 card minus the seed's, along one reference walk from where the beam starts (a `.dst`
 file's header, for a beam read from one), so a seed without errors gets exactly none.
@@ -151,7 +151,7 @@ mode-independent optics.
 
 Straight-axis field-map superposition is implemented
 ([SuperposedFieldMap](../03_elements/19_superposedfieldmap.md),
-2026-07).  Three deliberate v1 restrictions remain:
+2026-07).  These restrictions remain:
 
 * **`SUPERPOSE_MAP_OUT`** (dipole maps that curve the reference
   trajectory) is modelled since 2026-10 as a
@@ -167,6 +167,12 @@ Straight-axis field-map superposition is implemented
   card as TraceWin does (documented divergence; the parser warns when
   alignment errors land on a container).  `ADJUST` cards targeting a
   container are warn-skipped.
+* **`SET_SYNC_PHASE` in a cluster of several cavities** sets the phase of the
+  map it stands before so that the RF field of the *whole cluster* has the
+  synchronous phase, as in TraceWin 2.28 (checked with the card before the second
+  of two cavities).  Where the other cavities have more voltage than that map can
+  make up for, there is no such phase: HELIX sets the nearest one and warns in the
+  run with the phase the field comes out at.
 
 ### Binary 2-D Cartesian field maps are refused
 

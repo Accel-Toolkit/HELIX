@@ -246,8 +246,8 @@ def test_priors_composed_and_restored_fast(tmp_path):
 def test_fast_matches_tracked_across_freq_jump(tmp_path):
     """Slot clock is 1/f_bunch while each cavity decays/kicks at its OWN
     omega: a 162.5 -> 325 MHz two-cavity lattice must stay fast-vs-
-    tracked equivalent (for p_flag=0 RFGaps the prescribed-phase energy
-    model is exact even downstream of the jump)."""
+    tracked equivalent (thin gaps: the ledger is exact, the late arrival
+    of the bunches behind the jump included)."""
     def _lat2():
         lat = Lattice()
         lat.add(Drift("D0", 50.0, aperture=30.0))
@@ -267,11 +267,9 @@ def test_fast_matches_tracked_across_freq_jump(tmp_path):
                            physics=TrainPhysics(beam_loading=True),
                            cavity_params=side)
 
-    with pytest.warns(UserWarning, match="FREQ card"):
-        res_mp, _r, vr_t, po_t, vb_t, w_t = _instrumented_tracked_run(
-            _lat2(), _cfg(), _tc("mp"))
-        runner_f = FastPulseRunner(_lat2(), _cfg(), _tc("fast"))
-    res_f = runner_f.run()
+    res_mp, _r, vr_t, po_t, vb_t, w_t = _instrumented_tracked_run(
+        _lat2(), _cfg(), _tc("mp"))
+    res_f = FastPulseRunner(_lat2(), _cfg(), _tc("fast")).run()
     fs = res_f.fast
     assert len(fs.cavities) == 2
     assert fs.cavities[0].frequency_MHz == F
@@ -288,9 +286,9 @@ def test_fast_matches_tracked_across_freq_jump(tmp_path):
 def test_fast_matches_tracked_ncells_pinned_psi(tmp_path):
     """A sync_phase multi-gap cavity — psi pinned by the design pass —
     must give an identical phasor recursion in fast and tracked mode;
-    the energy ledger is first-order there (multi-gap RK4 response), so
-    the deviation from design is compared loosely, not at float
-    tolerance."""
+    the energy ledger is first-order there (the speed changes from gap
+    to gap), so the deviation from design is compared to that order, not
+    at float tolerance."""
     from linac_gen.elements.ncells import NCells
 
     def _latn():
@@ -322,11 +320,11 @@ def test_fast_matches_tracked_ncells_pinned_psi(tmp_path):
     np.testing.assert_allclose(rec.voltage_rel, vr_t[0], rtol=1e-9)
     np.testing.assert_allclose(rec.phase_offset_deg, po_t[0], rtol=1e-9)
     np.testing.assert_allclose(rec.v_beam_MV, vb_t[0], rtol=1e-9)
-    # centroid ledger: same sign, same magnitude scale as tracked
+    # centroid ledger: the tracked deviation, to first order in the loading
     dev_f = res_f.fast.w_exit_MeV - res_f.fast.w_design_exit_MeV
     dev_t = w_t - res_mp.design_result.ref_w_kin[-1]
     assert np.all(dev_t < 0) and np.all(dev_f < 0)
-    np.testing.assert_allclose(dev_f, dev_t, rtol=0.3)
+    np.testing.assert_allclose(dev_f, dev_t, rtol=1e-3)
 
 
 # ------------------------------------------- storage: stride + HDF5
@@ -376,10 +374,9 @@ def test_history_stride_and_hdf5(tmp_path):
 # ------------------------------- fallback ledger branch: pure buncher
 def test_fast_matches_tracked_buncher_fallback(tmp_path):
     """|cos(phi_s)| < 1e-6 (phi_s = -90 buncher): V_design must come from
-    the sidecar and the ledger falls back to A = q * v_design_MV.  The
-    fundamental theorem still fixes the first-bunch deficit (it is
-    phi_s-independent), and tracked-vs-fast stays exact for the thin
-    gap."""
+    the sidecar; the ledger takes the gap's own voltage.  The fundamental
+    theorem still fixes the first-bunch deficit (it is phi_s-independent),
+    and tracked-vs-fast stays exact for the thin gap."""
     side = _sidecar(tmp_path, v_design_MV=V_MV)
 
     def _tc(mode):
@@ -441,10 +438,9 @@ def _cfg_hminus(n=64):
 
 
 def test_pure_buncher_negative_species_prescribed(tmp_path):
-    """H- through a PRESCRIBED-phase RFGap at phi_s=-90 (pure-buncher
-    amp branch, |cos| < 1e-6): the raw law dW = q V T cos(phi) keeps the
-    species sign, and the fast ledger must reproduce the tracked train
-    exactly (thin gap).  Guards the q_sign path of _ledger_amplitudes."""
+    """H- through a PRESCRIBED-phase RFGap at phi=-90 (|cos| < 1e-6): the
+    raw law dW = q V T cos(phi) keeps the species sign, and the fast
+    ledger must reproduce the tracked train exactly (thin gap)."""
     side = _sidecar(tmp_path, v_design_MV=V_MV)
 
     def _tc(mode):
@@ -468,8 +464,7 @@ def test_pure_buncher_negative_species_calibrated(tmp_path):
     theta_s=-90: the calibration absorbs the species charge, so the
     tracked dW(po) response is +A sin(po) — a q*V ledger amplitude flips
     its sign (the bug caught on the PIP-II MEBT demo).  Fast per-bunch
-    energy deviations must carry the TRACKED sign, with first-order
-    magnitude (multi-gap RK4 response, no intra-cavity feedback)."""
+    energy deviations must be the tracked ones, to first order."""
     from linac_gen.elements.ncells import NCells
 
     def _latn():
@@ -504,12 +499,100 @@ def test_pure_buncher_negative_species_calibrated(tmp_path):
              - res_f.fast.w_design_exit_MeV)
     assert np.abs(dev_t[1:]).min() > 0
     assert np.array_equal(np.sign(dev_f[1:]), np.sign(dev_t[1:]))
-    # Order-of-magnitude envelope only: at a zero crossing the ledger is
-    # per-cavity first-order with no intra-cavity feedback and measures
-    # ~4x the tracked multi-gap response here (~1.9x on the 4-cavity
-    # MEBT FieldMap chain).  The strict assertion above is the SIGN —
-    # that is what the q*V bug flipped; this envelope catches gross
-    # unit/convention regressions without certifying first-order
-    # magnitude at pure bunchers.
-    ratio = dev_f[1:] / dev_t[1:]
-    assert np.all(ratio > 0.2) and np.all(ratio < 8.0), ratio
+    np.testing.assert_allclose(dev_f[1:], dev_t[1:], rtol=1e-2)
+
+
+# ---------------------------- a pure buncher whose law takes |q|, H-
+def _ncells_p0(name="NC"):
+    from linac_gen.elements.ncells import NCells
+    return NCells(name, mode=1, n_cells=1, beta_g=0.08, eot_v_per_m=8e5, theta_s_deg=-90.0, aperture_mm=20.0,
+                  p_flag=0, frequency_mhz=F)
+
+
+def _rf_map(phase, p_flag, name="FM"):
+    from linac_gen.elements.field_map import FieldMap
+    from linac_gen.io.field_map_data import FieldMapData
+    z = np.linspace(0.0, 40.0, 41)
+    return FieldMap(name, length=40.0, field_data=FieldMapData(z=z, Ez=3.0 * np.sin(np.pi * z / 40.0), symmetry="1d"),
+                    phase=phase, frequency=F, n_steps=40, p_flag=p_flag, aperture=30.0)
+
+
+@pytest.mark.parametrize("kind", ["gap card", "NCELLS", "map", "clock map", "group", "synchronous group"])
+def test_pure_buncher_that_takes_the_charge_without_its_sign(tmp_path, kind):
+    """H- through a buncher that gains +V cos(phi_s) for either charge: a TraceWin GAP card, an NCELLS, an RF map at
+    the synchronous phase -90, however its card sets it, alone or in a group.  The q*V law of the signed charge, which
+    the ledger took for an NCELLS, a map and a group too, gives the opposite energy change."""
+    from linac_gen.core.particle import H_MINUS
+    from linac_gen.core.reference import ReferenceParticle
+    from linac_gen.elements.field_map import P_CLOCK, P_ENTRANCE, P_SYNC, synchronous_phase_deg
+    from linac_gen.elements.superposed_field_map import SuperposedFieldMap
+    from linac_gen.tracking.matrix_tracking import reference_at
+
+    probe = synchronous_phase_deg(_rf_map(0.0, P_ENTRANCE), ReferenceParticle(H_MINUS, 3.0, F))
+    before = Lattice()
+    before.add(Drift("D0", 50.0))
+    on_clock = synchronous_phase_deg(_rf_map(0.0, P_CLOCK),
+                                     reference_at(before, ReferenceParticle(H_MINUS, 3.0, F), 1))
+
+    def _lat():
+        cav = {"gap card": lambda: RFGap("CAV1", V_MV, -90.0, F, abs_charge=True),
+               "NCELLS": lambda: _ncells_p0("CAV1"),
+               "map": lambda: _rf_map(-90.0 - probe, P_ENTRANCE, "CAV1"),
+               "clock map": lambda: _rf_map(-90.0 - on_clock, P_CLOCK, "CAV1"),
+               "group": lambda: SuperposedFieldMap("CAV1", [(0.0, _rf_map(-90.0 - probe, P_ENTRANCE))]),
+               "synchronous group": lambda: SuperposedFieldMap("CAV1", [(0.0, _rf_map(-90.0, P_SYNC))])}[kind]()
+        lat = Lattice()
+        lat.add(Drift("D0", 50.0, aperture=30.0))
+        lat.add(cav)
+        lat.add(Drift("D1", 50.0, aperture=30.0))
+        return lat
+
+    side = _sidecar(tmp_path, v_design_MV=V_MV, phi_s_deg=-90.0)
+
+    def _tc(mode):
+        return TrainConfig(bunch_frequency_MHz=F, pattern=PulsePattern.uniform(6), mode=mode,
+                           physics=TrainPhysics(beam_loading=True), cavity_params=side)
+
+    cfg = _cfg_hminus()
+    res_mp, _r, _vr, po_t, _vb, w_t = _instrumented_tracked_run(_lat(), cfg, _tc("mp"))
+    res_f = FastPulseRunner(_lat(), cfg, _tc("fast")).run()
+    np.testing.assert_allclose(res_f.fast.cavities[0].phase_offset_deg, po_t[0], rtol=1e-9, atol=0)
+    dev_t = w_t - res_mp.design_result.ref_w_kin[-1]
+    dev_f = np.asarray(res_f.fast.w_exit_MeV) - res_f.fast.w_design_exit_MeV
+    assert np.abs(dev_t[1:]).min() > 0
+    assert np.array_equal(np.sign(dev_f[1:]), np.sign(dev_t[1:]))
+    if kind == "gap card":
+        np.testing.assert_allclose(dev_f, dev_t, rtol=1e-6, atol=1e-12)       # a thin gap: exact
+
+
+def test_a_late_bunch_sees_the_rf_clock_in_a_map_phased_at_its_entrance(tmp_path):
+    """Bunches that lose energy in the first cavity reach the second late.  A map phased at its entrance (a FIELD_MAP
+    card with P = 0) is set by the design pass and does not follow them: the train is the one of the same maps on the
+    line's clock.  After the run nothing is left on the lattice."""
+    from linac_gen.core.particle import H_MINUS
+    from linac_gen.core.reference import ReferenceParticle
+    from linac_gen.elements.field_map import P_CLOCK, P_ENTRANCE
+    from linac_gen.tracking.matrix_tracking import reference_at
+    from linac_gen.train import TrainRunner
+
+    def _lat(p_flag, phases):
+        lat = Lattice()
+        for el in (Drift("D0", 50.0, aperture=30.0), _rf_map(phases[0], p_flag, "CAV1"),
+                   Drift("D1", 3000.0, aperture=30.0), _rf_map(phases[1], p_flag, "SECOND"), Drift("D2", 50.0)):
+            lat.add(el)
+        return lat
+
+    design = _lat(P_ENTRANCE, (-120.0, -60.0))
+    clock = [reference_at(design, ReferenceParticle(H_MINUS, 3.0, F), i).phi_s for i in (1, 3)]
+    on_clock = _lat(P_CLOCK, (180.0 - 120.0 - clock[0], 180.0 - 60.0 - clock[1]))
+    side = tmp_path / "cav.json"
+    side.write_text(json.dumps({"CAV1": dict(r_over_q=2e5, q_loaded=5e6, v_design_MV=0.2, phi_s_deg=0.0)}))
+    tc = TrainConfig(bunch_frequency_MHz=F, pattern=PulsePattern.uniform(5), mode="mp",
+                     physics=TrainPhysics(beam_loading=True), cavity_params=str(side))
+    res, ref = (TrainRunner(lat, _cfg_hminus(16), tc).run() for lat in (design, on_clock))
+    gain = np.array([[r.ref_w_kin[r.element_exit_idx[3]] - r.ref_w_kin[r.element_exit_idx[2]] for r in x.bunch_results]
+                     for x in (res, ref)])
+    np.testing.assert_allclose(gain[0], gain[1], rtol=1e-9)
+    assert abs(gain[0][-1] - gain[0][0]) > 2e-4                   # the last bunch arrives late, and it shows
+    assert sorted(res.pin_by_index) == [1, 3] and not ref.pin_by_index
+    assert all(e.sync_phase_pin is None for e in design.elements if hasattr(e, "sync_phase_pin"))

@@ -33,6 +33,13 @@ from scipy.interpolate import RegularGridInterpolator as RGI
 
 from linac_gen.elements.base import FieldMapElement as FieldMapBase
 from linac_gen.elements.base import angle_nearest, wrap_deg
+from linac_gen.elements.field_map import (
+    P_ENTRANCE,
+    _kernel_has_bz_turn,
+    bz_turn,
+    clock_slip_deg,
+    has_static_b,
+)
 from linac_gen.io.field_map_data import FieldMapData
 from linac_gen.io.tracewin_geom import Channel
 
@@ -205,7 +212,8 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
     kb : float
         Additional magnetic-field amplitude scale (default 1.0).
     p_flag : int
-        Phase reference flag (0 = relative to ref.phi_s, 1 = absolute).
+        How ``phase`` sets the RF phase (``field_map.P_CLOCK`` 0, the default,
+        ``P_SYNC`` 1, ``P_ENTRANCE`` 2) -- see :meth:`_phi_sync_rad`.
     """
 
     # Matrix-affecting params for the opt-in `get_element_matrix(cache=)`
@@ -219,7 +227,11 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         "length", "scale", "phase", "phase_offset",
         "frequency", "frequency_offset",
         "ke", "kb", "voltage_rel", "ki", "n_steps", "p_flag",
+        "sync_phase_pin", "sync_clock_pin",
     )
+
+    # Frozen RF (reliability campaigns): see FieldMap.sync_clock_pin
+    sync_clock_pin: float | None = None
 
     # Multibunch hybrid-replay channel (linac_gen/train/replay.py):
     # static transverse HOM kick [mrad] consumed once at element ENTRY
@@ -309,16 +321,20 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
     def _phi_sync_rad(self, ref, phi_s_midpoint_deg: float) -> float:
         """Synchronous phase in radians at the slice midpoint.
 
-        * p_flag == 0 (relative): φ_sync = element.phase + phi_s_midpoint.
-        * p_flag == 1 (absolute / SET_SYNC_PHASE): TraceWin's θ_s is
+        * ``P_CLOCK`` (0): φ_sync = element.phase + phi_s_midpoint, the line's
+          running clock -- what TraceWin does for a card with P = 1.
+        * ``P_ENTRANCE`` (2): φ_sync = element.phase + (phi_s_midpoint − its value
+          at the entrance), + 180° for a negative charge -- a TraceWin card with P = 0.
+        * ``P_SYNC`` (1, SET_SYNC_PHASE): TraceWin's θ_s is
           NOT a geometric anchor point — it's the **inverse** of a
           scan-fit over input phases that yields ``dW = R·cos(φ + ψ) + a₀``
           for the reference particle.  ψ is an intrinsic property of
           the cavity + entrance β (it captures the cavity's transit-time
           factor).  At tracking time we just use the same formula as
-          p_flag=0 but with the effective phase shifted by ψ:
+          ``P_ENTRANCE`` but with the effective phase shifted by ψ (which holds
+          the charge's sign):
 
-              phi_sync_rad = (self.phase − ψ) + phi_s_midpoint.
+              phi_sync_rad = (self.phase − ψ) + (phi_s_midpoint − its value at the entrance).
 
           ψ is computed once per cavity by :meth:`_calibrate_sync_phase`
           and stored in ``self._sync_offset_deg``.
@@ -332,7 +348,17 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
             # the lattice-global ref.phi_s, so sweeps of upstream elements
             # can't shift this cavity's operating point.
             internal = phi_s_midpoint_deg - self._phi_s_at_entrance
+            if self.sync_clock_pin is not None:      # frozen RF: the clock is what counts
+                internal += clock_slip_deg(self.sync_clock_pin, self._phi_s_at_entrance, ref)
             return (self.effective_phase - offset + internal + shift) * np.pi / 180.0
+        if self.p_flag == P_ENTRANCE:
+            # TraceWin's P = 0: the phase is the RF phase as the reference enters the
+            # map, whatever its arrival, and the RF force takes |q| -- for a negative
+            # charge half a turn on the signed q(E + v x B) used everywhere here
+            internal = phi_s_midpoint_deg - self._phi_s_at_entrance
+            flip = 180.0 if ref.species.charge < 0 else 0.0
+            slip = clock_slip_deg(self.sync_phase_pin, self._phi_s_at_entrance, ref)
+            return (self.effective_phase + internal + shift + flip + slip) * (np.pi / 180.0)
         rephase = float(getattr(ref, "rf_rephase", 0.0))
         return (self.effective_phase + phi_s_midpoint_deg + rephase + shift) * np.pi / 180.0
 
@@ -655,7 +681,7 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
             # MHz — calibration would otherwise absorb the wrong λ and
             # bias the cavity's transverse defocus by ~6 %).
             self._propagate_frequency_to_ref(ref)
-            self._phi_s_at_entrance = ref.phi_s
+            self._mark_entrance(ref)
             # Lazy one-shot SET_SYNC_PHASE calibration using ref at entry.
             if self.p_flag == 1 and self._sync_offset_deg is None:
                 self._calibrate_sync_phase(ref)
@@ -776,12 +802,24 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
             # the c factor is _C_LIGHT_CONV = 299.792458 for B[T],E[MV/m]
             factor_B = ds_m * _C_LIGHT_CONV / (gamma * beta * mass_MeV)
 
-            dxp_rad = charge * (factor_E * Ex_tot
-                                + factor_B * (yp_rad * Bz_tot - By_tot))
-            dyp_rad = charge * (factor_E * Ey_tot
-                                + factor_B * (Bx_tot - xp_rad * Bz_tot))
-            beam.particles[alive, 1] += dxp_rad * 1e3   # back to mrad
-            beam.particles[alive, 3] += dyp_rad * 1e3
+            if has_static_b(self.field_data.channels):
+                # Static magnetic map: the B_z turn as an exact rotation of
+                # the post-damping angles (field_map.bz_turn), then the E and
+                # B_perp kicks.
+                c, s = bz_turn(charge * (factor_B * Bz_tot))
+                ax = charge * (factor_E * Ex_tot - factor_B * By_tot)
+                ay = charge * (factor_E * Ey_tot + factor_B * Bx_tot)
+                xp = beam.particles[alive, 1]
+                yp = beam.particles[alive, 3]
+                beam.particles[alive, 1] = (c * xp + s * yp) + ax * 1e3
+                beam.particles[alive, 3] = (-s * xp + c * yp) + ay * 1e3
+            else:
+                dxp_rad = charge * (factor_E * Ex_tot
+                                    + factor_B * (yp_rad * Bz_tot - By_tot))
+                dyp_rad = charge * (factor_E * Ey_tot
+                                    + factor_B * (Bx_tot - xp_rad * Bz_tot))
+                beam.particles[alive, 1] += dxp_rad * 1e3   # back to mrad
+                beam.particles[alive, 3] += dyp_rad * 1e3
 
         # --- Drift -------------------------------------------------------
         beam.particles[alive, 0] += beam.particles[alive, 1] * ds_m
@@ -803,6 +841,9 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         items = list(self._interpolators.items())
         if not items or any(ch_enum not in packs for ch_enum, _ in items):
             return False
+        turn = has_static_b(self.field_data.channels)
+        if turn and not _kernel_has_bz_turn():
+            return False            # a module built before the exact B_z turn
         idx = np.flatnonzero(alive)
         # phases and phasors exactly as below, in numpy (none for a map whose
         # channels are all static: their phasor is 1)
@@ -835,7 +876,8 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
                       if do_slip else 0.0),
             do_kick, ds_m / (gamma * beta * beta * mass_MeV) if do_kick else 0.0,
             (ds_m * _C_LIGHT_CONV / (gamma * beta * mass_MeV)
-             if do_kick else 0.0))
+             if do_kick else 0.0),
+            **({"turn": True} if turn else {}))
         return True
 
     # ------------------------------------------------------------------
@@ -862,7 +904,7 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
                 ratio = eff_freq / ref.frequency
                 beam.particles[beam.alive_mask, 4] *= ratio
             self._propagate_frequency_to_ref(ref)
-            self._phi_s_at_entrance = ref.phi_s
+            self._mark_entrance(ref)
             if self.p_flag == 1 and self._sync_offset_deg is None:
                 self._calibrate_sync_phase(ref)
 
@@ -955,12 +997,24 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         if beta > 0 and gamma > 0:
             factor_E = ds_m / (gamma * beta * beta * mass_MeV)
             factor_B = ds_m * _C_LIGHT_CONV / (gamma * beta * mass_MeV)
-            dxp_rad = charge * (factor_E * Ex_tot
-                                + factor_B * (yp_rad * Bz_tot - By_tot))
-            dyp_rad = charge * (factor_E * Ey_tot
-                                + factor_B * (Bx_tot - xp_rad * Bz_tot))
-            beam.particles[alive, 1] += dxp_rad * 1e3
-            beam.particles[alive, 3] += dyp_rad * 1e3
+            if has_static_b(self.field_data.channels):
+                # Static magnetic map: Boris -- half of the E and B_perp
+                # kick, the B_z turn as an exact rotation (field_map.bz_turn),
+                # the other half; second order like the drifts around it.
+                c, s = bz_turn(charge * (factor_B * Bz_tot))
+                hx = (charge * (factor_E * Ex_tot - factor_B * By_tot)) * 0.5e3
+                hy = (charge * (factor_E * Ey_tot + factor_B * Bx_tot)) * 0.5e3
+                xm = beam.particles[alive, 1] + hx
+                ym = beam.particles[alive, 3] + hy
+                beam.particles[alive, 1] = (c * xm + s * ym) + hx
+                beam.particles[alive, 3] = (-s * xm + c * ym) + hy
+            else:
+                dxp_rad = charge * (factor_E * Ex_tot
+                                    + factor_B * (yp_rad * Bz_tot - By_tot))
+                dyp_rad = charge * (factor_E * Ey_tot
+                                    + factor_B * (Bx_tot - xp_rad * Bz_tot))
+                beam.particles[alive, 1] += dxp_rad * 1e3
+                beam.particles[alive, 3] += dyp_rad * 1e3
 
         # ---- Second half-drift: x, y, dphi (using post-kick momenta) ---
         if ref.wavelength > 0 and beta > 0 and gamma > 0:
@@ -1031,7 +1085,11 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         integrators capture β, γ at slice ENTRY (before the reference
         advance) for damp/slip/Lorentz, and the Lorentz kick reads the
         PRE-damp angles — so the angle undo is one 2×2 solve
-        ``[damp a; −a damp]`` with det = damp² + a².
+        ``[damp a; −a damp]`` with det = damp² + a².  A map with a static
+        magnetic channel turns the POST-damp angles exactly
+        (``field_map.bz_turn``; DKD: half kick, rotation, half kick): the
+        undo takes the kick off, rotates back with the transpose, then
+        divides out damp.
         """
         if self.integrator_kind == "dkd":
             self._untrack_dkd(beam, ds, ref_entry, step_idx,
@@ -1093,6 +1151,28 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         dW_i = charge * Ez_tot * ds_m
         # d/e. un-kick: forward was damp·(pre) then kick with PRE-damp
         # angles:  x'₊ = damp·x' + Cx + a·y' ;  y'₊ = damp·y' + Cy − a·x'.
+        # A static magnetic map: x'₊ = (c x'_d + s y'_d) + Ax with the
+        # post-damping angles (x'_d = damp·x'): rotate back, then un-damp.
+        if beta > 0 and gamma > 0 and has_static_b(self.field_data.channels):
+            factor_E = ds_m / (gamma * beta * beta * mass_MeV)
+            factor_B = ds_m * _C_LIGHT_CONV / (gamma * beta * mass_MeV)
+            c, s = bz_turn(charge * (factor_B * Bz_tot))
+            u = beam.particles[alive, 1] - (charge * (
+                factor_E * Ex_tot - factor_B * By_tot)) * 1e3
+            v = beam.particles[alive, 3] - (charge * (
+                factor_E * Ey_tot + factor_B * Bx_tot)) * 1e3
+            xp_d = c * u - s * v
+            yp_d = s * u + c * v
+            if mass_MeV > 0:
+                damp = 1.0 / (1.0 + dW_i / (beta * beta * gamma * mass_MeV))
+                xp_d = xp_d / damp
+                yp_d = yp_d / damp
+            beam.particles[alive, 1] = xp_d
+            beam.particles[alive, 3] = yp_d
+            beam.particles[alive, 5] -= dW_i - dW_ref
+            if step_idx == 0 and freq_ratio is not None and freq_ratio != 1.0:
+                beam.particles[alive, 4] /= freq_ratio
+            return
         if beta > 0 and gamma > 0:
             factor_E = ds_m / (gamma * beta * beta * mass_MeV)
             factor_B = ds_m * _C_LIGHT_CONV / (gamma * beta * mass_MeV)
@@ -1149,7 +1229,33 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         Ex_tot, Ey_tot, Ez_tot, Bx_tot, By_tot, Bz_tot = \
             self._accumulate_fields(xs, ys, z_pos, phi_total_rad)
         dW_i = charge * Ez_tot * ds_m
-        # c. un-kick (same PRE-damp-angle structure as KD)
+        # c. un-kick (same PRE-damp-angle structure as KD).  A static
+        # magnetic map (Boris): x'₊ = (c xm + s ym) + hx with
+        # xm = damp·x' + hx: take hx off, rotate back, take hx off, un-damp.
+        if beta > 0 and gamma > 0 and has_static_b(self.field_data.channels):
+            factor_E = ds_m / (gamma * beta * beta * mass_MeV)
+            factor_B = ds_m * _C_LIGHT_CONV / (gamma * beta * mass_MeV)
+            c, s = bz_turn(charge * (factor_B * Bz_tot))
+            hx = (charge * (factor_E * Ex_tot - factor_B * By_tot)) * 0.5e3
+            hy = (charge * (factor_E * Ey_tot + factor_B * Bx_tot)) * 0.5e3
+            u = beam.particles[alive, 1] - hx
+            v = beam.particles[alive, 3] - hy
+            xp_d = (c * u - s * v) - hx
+            yp_d = (s * u + c * v) - hy
+            if mass_MeV > 0:
+                damp = 1.0 / (1.0 + dW_i / (beta * beta * gamma * mass_MeV))
+                xp_d = xp_d / damp
+                yp_d = yp_d / damp
+            beam.particles[alive, 1] = xp_d
+            beam.particles[alive, 3] = yp_d
+            beam.particles[alive, 5] -= dW_i - dW_ref
+            beam.particles[alive, 0] -= beam.particles[alive, 1] * ds_half_m
+            beam.particles[alive, 2] -= beam.particles[alive, 3] * ds_half_m
+            if slip_half != 0.0:
+                beam.particles[alive, 4] -= slip_half * beam.particles[alive, 5]
+            if step_idx == 0 and freq_ratio is not None and freq_ratio != 1.0:
+                beam.particles[alive, 4] /= freq_ratio
+            return
         if beta > 0 and gamma > 0:
             factor_E = ds_m / (gamma * beta * beta * mass_MeV)
             factor_B = ds_m * _C_LIGHT_CONV / (gamma * beta * mass_MeV)
@@ -1196,7 +1302,7 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         # FREQ jumps; see _track_kd for the rationale).
         self._propagate_frequency_to_ref(ref)
         # Snapshot entrance phase for p_flag=1 / SET_SYNC_PHASE mode.
-        self._phi_s_at_entrance = ref.phi_s
+        self._mark_entrance(ref)
         if self.p_flag == 1 and self._sync_offset_deg is None:
             self._calibrate_sync_phase(ref)
 
@@ -1259,6 +1365,9 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         ds = length_slice / n_sub
         ds_m = ds * 1e-3
 
+        if z_from_mm <= 0.0:
+            # a walk from the entrance: the clock the map is entered at
+            self._mark_entrance(ref)
         if self.p_flag == 1 and self._sync_offset_deg is None:
             self._calibrate_sync_phase(ref)
 

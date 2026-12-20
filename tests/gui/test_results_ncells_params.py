@@ -67,6 +67,19 @@ def test_phase_p1_none_before_run_resolved_after():
     assert -180.0 <= got < 180.0
 
 
+def test_phase_p1_counts_the_card_in_the_beams_degrees():
+    """A cavity at twice the beam's frequency sees twice the card's phase (as in TraceWin), and so says the chart."""
+    nc = _mk(p_flag=1, theta_s_deg=62.0)
+    nc.phase_offset = 3.0
+    ref = ReferenceParticle(species=H_MINUS, w_kin=150.0, frequency=325.0, phi_s=40.0)
+    nc.reset_run_state()
+    nc.advance_ref(ref)
+    expected = ((nc._phi_s_at_gap1 - 2 * 62.0 - 3.0 + 180.0) % 360.0) - 180.0
+    assert _ncells_phase_deg(nc) == pytest.approx(expected, abs=1e-9)
+    nc.reset_run_state()
+    assert _ncells_phase_deg(nc) is None
+
+
 def test_phase_p1_crest_theta_resolves_to_zero():
     """If θs equals the gap-1 clock reading, the beam sees crest (0°)."""
     probe = _mk(p_flag=1, theta_s_deg=0.0)

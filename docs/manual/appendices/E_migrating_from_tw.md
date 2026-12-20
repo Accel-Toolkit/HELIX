@@ -82,13 +82,23 @@ Just open the `.dat` in the GUI (Ctrl+O) and click Run.
     arrival-phase error on absolute-phase (P=1) decks.  (The larger part
     of the historical σ_φ residual on the HB650 benchmark turned out to
     be the H⁻ rest-mass bug, fixed alongside; with both fixes the
-    benchmark reaches 0.98–1.00 correlation in every observable.)  σ_φ is
+    benchmark reaches 0.98–1.00 correlation in every observable.)  A run
+    warns when the two frequencies nearly fit but do not, usually a typing
+    error: the benchmark's 804.6 MHz was one, its TraceWin run had 804.96.  σ_φ is
     *reported* in degrees of the machine frequency from the card onward.
     Matrix mode and the analysis walks do the same: a transfer matrix across
     the card has f₂/f₁ in its Δφ row.  An RF element at another design
     frequency with no `FREQ` card in front of it makes the same change
     itself on entry, in every mode; an LLRF `frequency_offset` is not a
     change of clock and leaves the reference phase where it is.
+
+!!! note "Cavities without `SET_SYNC_PHASE`"
+    HELIX follows TraceWin: `θᵢ` of a `FIELD_MAP` is the RF phase as the beam enters that
+    map (absolute with `P = 1`), and a `GAP` card gains \|q\|·E0TL·cos φ_s, so an H⁻ deck
+    needs no change of phase.  Until 1.24.1 HELIX counted `θᵢ` from the start of the line,
+    read `P = 1`, of a `GAP` too, as a synchronous phase and slowed H⁻ down in a `GAP` at −30°: a deck whose
+    phases were shifted to make up for that (H⁻ `GAP` phases turned by 180°) has to be
+    turned back.  See [what the phase means](../03_elements/07_fieldmap.md#what-the-phase-means).
 
 !!! warning "No unit-parity claim with real TraceWin"
     `.dat` files written by HELIX round-trip through HELIX's own

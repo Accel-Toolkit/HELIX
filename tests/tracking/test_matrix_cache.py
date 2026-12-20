@@ -74,6 +74,22 @@ def test_ref_fingerprint_depends_on_w_kin():
     assert _ref_fingerprint(ref_a) != _ref_fingerprint(ref_b)
 
 
+def test_the_cache_knows_the_beams_frequency():
+    """A gap with P = 1 counts its phase in degrees of it: two beams, two matrices."""
+    from linac_gen.core.particle import PROTON
+    from linac_gen.core.reference import ReferenceParticle
+    from linac_gen.elements.rf_gap import RFGap
+    from linac_gen.tracking.matrix_tracking import get_element_matrix
+    gap, cache = RFGap("g", 0.05, 40.0, 325.0, p_flag=1, abs_charge=True), {}
+    out = []
+    for f_beam in (162.5, 325.0):
+        ref = ReferenceParticle(PROTON, 3.0, 325.0, phi_s=10.0)
+        ref.f_beam = f_beam
+        out.append(get_element_matrix(gap, ref, cache=cache))
+        np.testing.assert_array_equal(out[-1], get_element_matrix(gap, ref))
+    assert np.abs(out[0] - out[1]).max() > 1e-6
+
+
 # ---------------------------------------------------------------------------
 # Behaviour when cache=None (default)
 # ---------------------------------------------------------------------------

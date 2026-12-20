@@ -37,6 +37,22 @@ def _synthetic_deck(tmp_path):
     return str(dat)
 
 
+def test_a_bare_deck_runs_without_a_beam_frequency(tmp_path):
+    """``run deck.dat`` takes HELIX's default for the beam's frequency, which fits no cavity here: the absolute phases
+    of the deck must not be counted in its degrees (the side-coupled linac came out at 107 instead of 405 MeV)."""
+    import h5py
+
+    from linac_gen.__main__ import main
+    deck, out = _synthetic_deck(tmp_path), []
+    for k, extra in enumerate(([], ["--freq", "804.96"], ["--freq", "201.24"])):
+        folder = tmp_path / str(k)
+        assert main(["run", deck, "--energy", "116.1", "--species", "H-", "--out", str(folder), *extra]) == 0
+        with h5py.File(next(folder.glob("*.h5"))) as f:
+            out.append(float(f["reference/w_kin"][-1]))
+    assert out[0] == out[1] and abs(out[0] - 116.1) > 1.0
+    assert abs(out[2] - out[1]) > 1.0                       # a beam that fits 1 : 4: four times the phase, as in TraceWin
+
+
 def test_synthetic_import_builds_ncells(tmp_path):
     lat, meta = parse_tracewin(_synthetic_deck(tmp_path))
     ncells = [e for e in lat.elements if isinstance(e, NCells)]

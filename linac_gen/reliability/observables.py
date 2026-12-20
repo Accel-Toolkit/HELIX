@@ -206,7 +206,7 @@ def criticality_rule(baseline: dict, row: dict, rule: dict,
             g = 100.0 * (float(v) / float(b) - 1.0)
             terms[f"{k}_growth_pct"] = g
             if eg is not None:
-                crit |= g > eg
+                crit |= not g <= eg             # (NaN, a diverged envelope, too)
     t0, t = baseline.get("transmission"), row.get("transmission")
     if t0 is not None and t is not None:
         lf = max(0.0, (float(t0) - float(t)) / 100.0)

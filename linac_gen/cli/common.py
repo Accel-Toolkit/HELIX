@@ -233,7 +233,9 @@ def apply_element_override(lattice, selector: str, value) -> None:
 
     Selector forms:
       * ``NAME.attr`` — the element whose ``.name`` equals ``NAME``;
-      * ``@N.attr``   — the N-th element (1-based, over ``lattice.elements``).
+      * ``@N.attr``   — the N-th element (1-based, over ``lattice.elements``);
+      * ``@N.J.attr`` — the J-th map (1-based, in card order) of the
+        SUPERPOSE_MAP group that is the N-th element.
 
     The new value is coerced to the type of the CURRENT value.  A
     None-valued attribute (an unarmed optional slot, e.g. the multibunch
@@ -245,26 +247,7 @@ def apply_element_override(lattice, selector: str, value) -> None:
         raise ValueError(
             f"--set selector '{selector}' must be NAME.attr or @N.attr")
     target, attr = selector.rsplit(".", 1)
-    elements = list(lattice.elements)
-    if target.startswith("@"):
-        try:
-            idx = int(target[1:])
-        except ValueError:
-            raise ValueError(f"--set: bad element index in '{selector}'")
-        if not (1 <= idx <= len(elements)):
-            raise ValueError(
-                f"--set: element index {idx} out of range (1..{len(elements)})")
-        elem = elements[idx - 1]
-    else:
-        matches = [e for e in elements
-                   if getattr(e, "name", None) == target]
-        if not matches:
-            raise ValueError(f"--set: no element named '{target}'")
-        if len(matches) > 1:
-            raise ValueError(
-                f"--set: element name '{target}' is ambiguous "
-                f"({len(matches)} matches) — use @index")
-        elem = matches[0]
+    elem = selected_element(lattice, target, selector)
     if not hasattr(elem, attr):
         raise ValueError(
             f"--set: element '{target}' has no attribute '{attr}'")
@@ -280,6 +263,40 @@ def apply_element_override(lattice, selector: str, value) -> None:
         setattr(elem, attr, coerce_like(current, str(value)))
     except AttributeError as exc:            # a parameter that follows from others
         raise ValueError(f"--set: {exc}") from None
+
+
+def selected_element(lattice, target: str, selector: str | None = None):
+    """The element of an :func:`apply_element_override` selector without its
+    attribute: ``NAME``, ``@N`` or ``@N.J``."""
+    selector = selector or target
+    elements = list(lattice.elements)
+    if target.startswith("@"):
+        number, in_group, map_number = target[1:].partition(".")
+        try:
+            idx = int(number)
+            j = int(map_number) if in_group else 0
+        except ValueError:
+            raise ValueError(f"--set: bad element index in '{selector}'")
+        if not (1 <= idx <= len(elements)):
+            raise ValueError(
+                f"--set: element index {idx} out of range (1..{len(elements)})")
+        elem = elements[idx - 1]
+        if in_group:
+            maps = [m for _z0, m in (getattr(elem, "children", None) or ())]
+            if not (1 <= j <= len(maps)):
+                raise ValueError(f"--set: element {idx} has no map {j} (it holds {len(maps)})")
+            elem = maps[j - 1]
+    else:
+        matches = [e for e in elements
+                   if getattr(e, "name", None) == target]
+        if not matches:
+            raise ValueError(f"--set: no element named '{target}'")
+        if len(matches) > 1:
+            raise ValueError(
+                f"--set: element name '{target}' is ambiguous "
+                f"({len(matches)} matches) — use @index")
+        elem = matches[0]
+    return elem
 
 
 # ---------------------------------------------------------------------------

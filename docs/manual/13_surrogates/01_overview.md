@@ -354,14 +354,16 @@ slower.
   trained H⁻ only until files recorded their species.  Loading it says so, and the
   tab's row reads "trained for H-" under another beam.  Metadata built in memory from a
   reference with no species answers for any.
-* **Phase.**  A field map whose `p_flag` is not 1 has a field that follows the running
+* **Phase.**  A field map on the line's clock (a card with P = 1, or a map built in
+  Python with `p_flag` 0) has a field that follows the running
   phase where the RF drives it: an RF channel, electric or magnetic, whose amplitude
   (`scale` times `ke` or `kb`) is not zero.  A static channel, or an RF channel switched
   off, gives the same map at every phase.  Its map then depends only on its own phase
   plus the running one.  Its `phase` input is
   shifted by how far the phase at its entrance is from the training's, and turned by
-  360° if that brings it into scope; out of scope it goes native.  With `p_flag` 1 the
-  map does not depend on the running phase.  An `NCELLS` surrogate, which only the
+  360° if that brings it into scope; out of scope it goes native.  A map at its
+  synchronous phase (`SET_SYNC_PHASE`) or at the phase of its entrance (P = 0) does not
+  depend on the running phase.  An `NCELLS` surrogate, which only the
   Python API makes, fires each gap at the running phase minus θs with P=1: its
   `theta_s_deg` input is shifted the other way, and with θs not swept it answers only
   within 0.01° of its training phase.  P=0, P=2 and `SET_SYNC_PHASE` do not depend on
@@ -374,7 +376,8 @@ slower.
   the frequency.  When that input was not swept in training the native element tracks
   instead, and the gradient matcher refuses.  So does an RF shift on a `p_flag` 1 map,
   whose calibration it comes after, any `p_flag` 1 map whose calibration train mode or a
-  frozen reliability pin keeps (its weights were calibrated afresh at each input), a `voltage_rel` on an `NCELLS`, and a phase offset
+  frozen reliability pin keeps (its weights were calibrated afresh at each input), a P = 0
+  map a frozen pin holds on the design pass's clock, a `voltage_rel` on an `NCELLS`, and a phase offset
   or RF shift on one under `SET_SYNC_PHASE`.
 
 Weights trained before these were recorded hold none of this, and are checked when

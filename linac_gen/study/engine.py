@@ -219,7 +219,9 @@ class StudyManager:
     @staticmethod
     def _resolve_element(lattice, sel: str):
         if sel.startswith("@"):
-            return lattice.elements[int(sel[1:]) - 1]
+            number, in_group, map_number = sel[1:].partition(".")
+            elem = lattice.elements[int(number) - 1]
+            return elem.children[int(map_number) - 1][1] if in_group else elem
         matches = [e for e in lattice.elements
                    if getattr(e, "name", None) == sel]
         if len(matches) != 1:

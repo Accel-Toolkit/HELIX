@@ -6,8 +6,10 @@ Dialogs stay open so users can compare multiple quantities side-by-side.
 """
 from __future__ import annotations
 
+import copy
 import functools
 import json
+import math
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -2600,7 +2602,36 @@ def _clipped_trapz(z_mm, g, lo, hi) -> float:
     return float(_trap(gg, x=zz * 1e-3))
 
 
-def _cluster_metric(el, kind: str) -> float | None:
+def _group_rf_phases(state, el, results_fn=None) -> list[float] | None:
+    """The RF phase (deg) of each map of a SUPERPOSE_MAP cluster at the instant the
+    reference enters the cluster, as the run shown sets it: each card's phase counts
+    from its own map's start, or is a synchronous one, so the cards' do not compare.
+    None without a run, and for anything but a cluster with several RF maps."""
+    from linac_gen.elements.field_map import has_rf_channel
+    maps = list(getattr(el, "children", None) or ())
+    if getattr(el, "is_curved", False) \
+            or sum(has_rf_channel(c.field_data.channels) for _z0, c in maps) < 2:
+        return None
+    ref = _reference_into(state, el, results_fn)
+    if ref is None:
+        return None
+    walk = copy.copy(el)                       # the maps' state is the run's: leave it
+    walk.children = [(z0, copy.copy(c)) for z0, c in maps]
+    walk.reset_run_state()
+    walk.advance_ref(ref.copy())
+    return [math.degrees(walk._child_phase_rad(c, ref, ref.phi_s)) for _z0, c in walk.children]
+
+
+def _count_from_one_start(el, parts) -> bool:
+    """Whether the card phases of a cluster's RF maps can be compared: all on the line's
+    plain clock, or all of one kind for maps that start together."""
+    from linac_gen.elements.field_map import P_CLOCK
+    flags = {getattr(c, "p_flag", P_CLOCK) for c, _z0, _z, _f in parts}
+    return ((flags == {P_CLOCK} and not getattr(el, "clock_at_start", False))
+            or (len(flags) == 1 and len({z0 for _c, z0, _z, _f in parts}) == 1))
+
+
+def _cluster_metric(el, kind: str, phases=None) -> float | None:
     """Lattice-parameter value of a SUPERPOSE_MAP cluster.
 
     The cluster's field is the SUM of its children, evaluated over the
@@ -2608,9 +2639,11 @@ def _cluster_metric(el, kind: str) -> float | None:
     only counts from the entrance on).  Solenoid metrics (``"bpeak"``,
     ``"int_b2"``) use the static-magnetic children, cavity metrics
     (``"eacc"``, ``"vgap"``) the electric ones — a mixed cluster appears
-    on both kinds of chart.  RF children are added as phasors with their
-    card phase (``ke·E_z·e^{iθ}``), so cavities in and out of phase add or
-    cancel as the fields do.  Children with zero amplitude (the unpowered
+    on both kinds of chart.  RF children are added as phasors
+    (``ke·E_z·e^{iθ}``), so cavities in and out of phase add or cancel as the
+    fields do: with ``phases``, one per child (:func:`_group_rf_phases`), or
+    with their cards' where these compare, None where they do not (cavities
+    that start apart, before a run).  Children with zero amplitude (the unpowered
     PIP-II correctors on every solenoid) add nothing; when ONE child
     contributes and it lies inside the span, the standalone function is
     used on it, so the value equals that map's own exactly.
@@ -2627,7 +2660,7 @@ def _cluster_metric(el, kind: str) -> float | None:
               "eacc": _fieldmap_eacc_MV_per_m, "vgap": _fieldmap_vgap_MV}[kind]
     span = float(getattr(el, "length", 0.0))
     parts = []
-    for z0, child in el.children:
+    for i, (z0, child) in enumerate(el.children):
         e_ch = _fieldmap_efield_channel(child)
         if electric:
             ch = e_ch
@@ -2649,13 +2682,16 @@ def _cluster_metric(el, kind: str) -> float | None:
         z = float(z0) + np.linspace(0.0, L, fz.size)
         f = k * np.asarray(fz, dtype=float)
         if electric:
-            f = f * np.exp(1j * np.deg2rad(float(getattr(child, "phase", 0.0))))
+            f = f * np.exp(1j * np.deg2rad(float(getattr(child, "phase", 0.0))
+                                           if phases is None else phases[i]))
         parts.append((child, float(z0), z, f))
     if not parts or span <= 0:
         return None
     if (len(parts) == 1 and abs(parts[0][1]) < 1e-12
             and parts[0][0].length <= span + 1e-9):
         return single(parts[0][0])
+    if electric and phases is None and len(parts) > 1 and not _count_from_one_start(el, parts):
+        return None
     grid = np.unique(np.concatenate([z for _c, _z0, z, _f in parts]
                                     + [np.array([0.0, span])]))
     grid = grid[(grid >= 0.0) & (grid <= span)]
@@ -2676,17 +2712,18 @@ def _cluster_metric(el, kind: str) -> float | None:
     return float(val)                                                # T²·m
 
 
-def _fieldmap_eacc_MV_per_m(el) -> float | None:
+def _fieldmap_eacc_MV_per_m(el, phases=None) -> float | None:
     """Peak axial accelerating gradient E_acc = |ke| · max|E_z_axis| /
     |norm_factor|, in MV/m.  Returns None if no E-channel present.
 
     The absolute values matter: TraceWin uses negative ``ke`` (and
     occasionally negative ``norm_factor``) to encode a cavity polarity
     flip — the physical *amplitude* is always positive, and the user
-    expects the plotted bar to reflect that amplitude.
+    expects the plotted bar to reflect that amplitude.  ``phases``: of a
+    cluster's maps, see :func:`_cluster_metric`.
     """
     if _is_cluster(el):
-        return _cluster_metric(el, "eacc")
+        return _cluster_metric(el, "eacc", phases)
     ch = _fieldmap_efield_channel(el)
     fz = _fieldmap_onaxis_fz(ch)
     if fz is None or fz.size == 0:
@@ -2697,14 +2734,14 @@ def _fieldmap_eacc_MV_per_m(el) -> float | None:
     return abs(ke * scale_global / norm) * float(np.max(np.abs(fz)))
 
 
-def _fieldmap_vgap_MV(el) -> float | None:
+def _fieldmap_vgap_MV(el, phases=None) -> float | None:
     """Integrated (peak) voltage V_0 = |ke| · ∫|E_z_axis|·dz / |norm_factor|,
     in MV.  Uses the on-axis E_z samples and trapezoidal integration
     across the element length.  See :func:`_fieldmap_eacc_MV_per_m`
     for why the scaling factors are taken in absolute value.
     """
     if _is_cluster(el):
-        return _cluster_metric(el, "vgap")
+        return _cluster_metric(el, "vgap", phases)
     ch = _fieldmap_efield_channel(el)
     fz = _fieldmap_onaxis_fz(ch)
     if fz is None or fz.size < 2:
@@ -2809,7 +2846,8 @@ def _ncells_phase_deg(el) -> float | None:
       meaningless ramp on a φ_s chart, e.g. 62/242/422/… on fnalscl) — plot
       the RUN-RESOLVED phase the beam actually saw at gap 1,
       wrap(φ_clock(gap 1) − θs − offset), which the element snapshots during
-      tracking.  None before any run so the raw ramp is never shown.
+      tracking (θs in the cavity's degrees).  None before any run so the raw ramp
+      is never shown.
     """
     theta = float(getattr(el, "theta_s_deg", 0.0))
     off = float(getattr(el, "phase_offset", 0.0) or 0.0)
@@ -2818,7 +2856,8 @@ def _ncells_phase_deg(el) -> float | None:
     gap1 = float(getattr(el, "_phi_s_at_gap1", 0.0) or 0.0)
     if gap1 == 0.0 and getattr(el, "_step_idx", 0) == 0:
         return None                          # P=1 with no run yet
-    return ((gap1 - theta - off + 180.0) % 360.0) - 180.0
+    seen = getattr(el, "_theta_at_run", None)
+    return ((gap1 - (theta + off if seen is None else seen) + 180.0) % 360.0) - 180.0
 
 
 def _rf_phase_value(el) -> float | None:
@@ -2832,6 +2871,34 @@ def _rf_phase_value(el) -> float | None:
         return float(el.phi_s_deg)
     v = getattr(el, "phase", None)
     return float(v) if v is not None else None
+
+
+def _sync_phase_deg(state, results_fn=None):
+    """value_fn factory of the synchronous-phase chart: :func:`_rf_phase_value`, but for
+    an RF field map without SET_SYNC_PHASE and a GAP with P = 1, whose own phase is not
+    the synchronous one, the phase the cavity worked at in the run shown (None without
+    a run)."""
+    from linac_gen.elements.field_map import P_SYNC, FieldMap, synchronous_phase_deg
+    from linac_gen.elements.field_map_3d import FieldMap3D
+    from linac_gen.elements.rf_gap import RFGap
+
+    def needs_run(el):
+        if isinstance(el, RFGap):
+            return el.p_flag == 1
+        return (isinstance(el, (FieldMap, FieldMap3D)) and el.p_flag != P_SYNC
+                and any(ch.is_electric and not ch.is_static for ch in el.field_data.channels))
+
+    def fn(el):
+        if not needs_run(el):
+            return _rf_phase_value(el)
+        ref = _reference_into(state, el, results_fn)
+        if ref is None:
+            return None
+        if isinstance(el, RFGap):
+            return (el._operating_phase(ref) + 180.0) % 360.0 - 180.0
+        return synchronous_phase_deg(el, ref)
+    fn.needs_run = needs_run
+    return fn
 
 
 def _rfq_min_aperture(el) -> float | None:
@@ -2932,7 +2999,10 @@ class _LatticeParamPopup(_PopupPlot):
                     names.append(getattr(el, "name", ""))
             s_cursor += L
         if not s_mids:
-            self._show_empty(f"No {self._type_name} elements in the current lattice")
+            needs_run = getattr(self._value_fn, "needs_run", lambda _el: False)
+            self._show_empty("Run the lattice to see the phase its cavities work at"
+                             if any(needs_run(el) for el in lat.elements if isinstance(el, self._types))
+                             else f"No {self._type_name} elements in the current lattice")
             return
         self._empty_lbl.hide()
         # Bar chart with element-length-sized bars
@@ -9198,6 +9268,36 @@ def _brho_for_element(state, el, results_fn=None):
     return bg * m / (299.792458 * q)
 
 
+def _reference_into(state, el, results_fn=None):
+    """The reference particle as the run shown brings it to ``el``, on ``el``'s clock;
+    None without a run of this lattice (``results_fn`` as in
+    :func:`_brho_for_element`)."""
+    res = results_fn() if results_fn is not None else getattr(state, "results", None)
+    cfg = getattr(state, "beam_config", None)
+    els = list(getattr(getattr(state, "lattice", None), "elements", []))
+    exits = getattr(res, "element_exit_idx", None)
+    if cfg is None or exits is None or len(exits) != len(els) \
+            or getattr(res, "is_ring_view", False):
+        return None
+    i = next((j for j, e in enumerate(els) if e is el), None)
+    if i is None:
+        return None
+    from linac_gen.core.track_state import TrackState
+    from linac_gen.elements.lattice_commands import SetBeamPhaseError
+    row = int(exits[i - 1]) if i else 0
+    ref = _beam_inputs_from_config(cfg)[0].copy()
+    for j, e in enumerate(els[:i]):         # the RF shifts in force there
+        if isinstance(e, SetBeamPhaseError):
+            ref.switch_clock(float(res.ref_frequency[int(exits[j - 1]) if j else 0]), quiet=True)
+            e.apply_command(TrackState(ref=ref))
+    ref.switch_clock(float(res.ref_frequency[row]), quiet=True)      # (the run said what there is to say)
+    ref.w_kin = float(res.ref_w_kin[row])
+    ref.phi_s = float(res.ref_phi_s[row])
+    if hasattr(el, "_propagate_frequency_to_ref"):      # (a gap makes its jump itself)
+        el._propagate_frequency_to_ref(ref)
+    return ref
+
+
 def _bend_field_T(state, results_fn=None):
     """value_fn factory: hard-edge |B| [T] of a BEND, B = Bρ/|ρ|
     (``results_fn``: the run shown, see :func:`_brho_for_element`)."""
@@ -9695,13 +9795,13 @@ def _build_series_fns(state, results_fn=None) -> dict:
                 if isinstance(el, RfqCell)
                 else abs(float(el.voltage))
                 if getattr(el, "voltage", None) is not None
-                else _fieldmap_vgap_MV(el))),
+                else _fieldmap_vgap_MV(el, _group_rf_phases(state, el, results_fn)))),
         "eacc": _lattice_param_series(
             state, (FieldMap, FieldMap3D, NCells, SuperposedFieldMap),
             attr=None,
             value_fn=lambda el: (
                 float(el.eot_v_per_m) * 1e-6 if isinstance(el, NCells)
-                else _fieldmap_eacc_MV_per_m(el))),
+                else _fieldmap_eacc_MV_per_m(el, _group_rf_phases(state, el, results_fn)))),
         "bpeak": _lattice_param_series(
             state, (Solenoid, FieldMap, FieldMap3D, SuperposedFieldMap),
             attr=None,
@@ -9712,7 +9812,7 @@ def _build_series_fns(state, results_fn=None) -> dict:
             value_fn=_solenoid_int_b2),
         "sync_phase": _lattice_param_series(
             state, (RFGap, FieldMap, FieldMap3D, NCells, RfqCell), attr=None,
-            value_fn=_rf_phase_value),
+            value_fn=_sync_phase_deg(state, results_fn)),
         # RFQ section: per-cell card values (render before any run)
         "rfq_modulation": _lattice_param_series(
             state, (RfqCell,), attr="modulation"),
@@ -10961,7 +11061,8 @@ class ResultsTab(QWidget):
                     v = getattr(el, "voltage", None)
                     if v is not None:
                         return abs(float(v))
-                    return _fieldmap_vgap_MV(el)
+                    return _fieldmap_vgap_MV(
+                        el, _group_rf_phases(self.state, el, self._shown_results))
                 dlg = _LatticeParamPopup(
                     self, self.state,
                     title="RF voltage  —  V₀ [MV] per RF cavity / gap",
@@ -10979,7 +11080,8 @@ class ResultsTab(QWidget):
                 def _eacc(el):
                     if isinstance(el, NCells):
                         return float(el.eot_v_per_m) * 1e-6   # EoT [MV/m]
-                    return _fieldmap_eacc_MV_per_m(el)
+                    return _fieldmap_eacc_MV_per_m(
+                        el, _group_rf_phases(self.state, el, self._shown_results))
                 dlg = _LatticeParamPopup(
                     self, self.state,
                     title="Peak accelerating gradient  —  E_acc / EoT [MV/m] per cavity",
@@ -11062,10 +11164,12 @@ class ResultsTab(QWidget):
                 dlg = _LatticeParamPopup(
                     self, self.state,
                     title=("Synchronous phase  —  φ_s [deg] per RF element "
-                           "(NCELLS P=1: run-resolved phase at gap 1)"),
+                           "(from the run: NCELLS P=1 at gap 1, FIELD_MAP "
+                           "without SET_SYNC_PHASE)"),
                     element_types=(RFGap, FieldMap, FieldMap3D, NCells,
                                    _RfqCell()),
-                    attr=None, value_fn=_rf_phase_value,
+                    attr=None,
+                    value_fn=_sync_phase_deg(self.state, self._shown_results),
                     ylabel="φ_s", yunits="deg",
                     color="#f472b6", type_name="RF or field-map",
                 )

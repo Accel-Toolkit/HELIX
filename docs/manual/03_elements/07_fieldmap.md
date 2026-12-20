@@ -11,35 +11,56 @@ spec including the 5-digit `geom` encoding, every channel
 ## TL;DR (TraceWin users)
 
 ```
-FIELD_MAP  geom  L  θᵢ  R  kb  ke  Ki  Ka  FileName  [p_flag]
+FIELD_MAP  geom  L  θᵢ  R  kb  ke  Ki  Ka  FileName  [P]
 ```
 
 | Param | Meaning | HELIX kw |
 |---|---|---|
 | `geom` | 5-digit channel encoding (see below) | `geom` (int) |
 | `L` | element length (mm) | `length` |
-| `θᵢ` | RF phase offset (deg) | `phase` |
+| `θᵢ` | RF phase (deg); what it means depends on `P` and `SET_SYNC_PHASE`, [see below](#what-the-phase-means) | `phase` |
 | `R` | aperture radius (mm) | `aperture` |
 | `kb` | B-field amplitude scale | `kb` |
 | `ke` | E-field amplitude scale | `ke` |
 | `Ki` | space-charge compensation scale | `ki` |
 | `Ka` | aperture flag (0/1/2) | `ka` |
 | `FileName` | field-data file prefix | resolved by the parser; stored as `field_file` |
-| `p_flag` | 0 = relative phase, 1 = SET_SYNC_PHASE calibration | `p_flag` |
+| `P` | 0 (or left out) = θᵢ is the RF phase at the map's entrance, 1 = absolute phase | `p_flag`, with HELIX's own numbers |
 
 HELIX honours every parameter exactly as TraceWin specifies them.
-Two that deserve a closer look:
+One that deserves a closer look:
 
 * **Ki** only *rescales space-charge kicks*: when `Ki > 0` **and** a
   `FileName.scc` compensation table is present, the tracker applies
   a local SC fraction `1 − Ki·scc(z)` inside the map.  It therefore
   needs an **active space-charge solver** to have any effect — with
   no SC solver (or no `.scc` file) Ki is a no-op.
-* **p_flag = 1** triggers the SET_SYNC_PHASE iterative phase
-  calibration (a scan-fit for the entrance phase offset that makes
-  `phase` behave as the synchronous phase).  It is *not* an
-  "absolute phase" switch; the parser forces `p_flag=1` on maps
-  under an active `SET_SYNC_PHASE` directive.
+
+### What the phase means
+
+| Card | `θᵢ` is | RF force | `p_flag` |
+|---|---|---|---|
+| `P = 0` or no P | the RF phase as the reference enters this map, whatever its arrival; [in a `SUPERPOSE_MAP` group](19_superposedfieldmap.md), at the map's own start | \|q\|: H⁻ and protons gain alike | 2 (`P_ENTRANCE`) |
+| `P = 1` | added to the phase the line's clock has reached since its start; [in a `SUPERPOSE_MAP` group](19_superposedfieldmap.md), the clock at the group's start for all its maps | the signed charge | 0 (`P_CLOCK`) |
+| `SET_SYNC_PHASE` before the card (P is then ignored) | the synchronous phase: HELIX fits the entrance phase that gives it | H⁻ and protons gain alike | 1 (`P_SYNC`) |
+
+In a `SUPERPOSE_MAP` group the `P` of the **first card** holds for every map without
+`SET_SYNC_PHASE`, also when that card is a solenoid map; the `P` of the later cards is not used.
+
+These are TraceWin's rules, checked with TraceWin 2.28 for H⁻ and for charge +1 in
+`tests/io/test_tracewin_phase_rules.py`.  A static map has no phase.
+
+!!! warning "Until 1.24.1 HELIX read two of them differently"
+    A card with `P = 0` was read by the rule of `P = 1`, and one with `P = 1` as a
+    synchronous phase.  Decks whose cavities have no `SET_SYNC_PHASE` give other, right
+    results now: in one MEBT's deck the second buncher gave 41 keV where TraceWin has
+    0.12 keV.  Decks with `SET_SYNC_PHASE` before every cavity give the same results bit
+    for bit.
+
+A map built in Python has `p_flag=0` unless you pass another: 1 for a synchronous phase,
+2 for the phase at its entrance.  `synchronous_phase_deg(fmap, ref)` in
+`linac_gen.elements.field_map` gives the synchronous phase a map works at for a reference
+that enters it.
 
 ## Tutorial
 
@@ -159,6 +180,18 @@ finer).
 The reference particle's W and φ_s are updated at every substep,
 so the FieldMap correctly accelerates the design beam.
 
+**The B_z turn of static magnetic maps.**  In a map with a static
+magnetic channel (a solenoid map), the Lorentz kick turns (x′, y′)
+through the slice's B_z angle θ = q·Δs·c·B_z/(γβmc²) as an exact
+rotation — the Cayley (Boris) form x″ = c·x′ + s·y′, y″ = −s·x′ + c·y′
+with t = θ/2, c = (1 − t²)/(1 + t²), s = 2t/(1 + t²) — and then adds
+the E and B_⊥ kicks.  The explicit kick it replaces
+(x′ += θ·y′, y′ −= θ·x′) stretched (x′, y′) by √(1 + θ²) every slice,
+a first-order error that added up through a solenoid (in an H⁻
+LEBT, ε_n,y at the RFQ entrance moved 2.3 % between the 0.2 mm step
+and zero step).  Maps with electric and RF channels only keep the
+explicit kick, bit for bit.
+
 #### Compiled step for 1-D maps
 
 When every channel of the map is 1-D on axis (geometry 1, as in
@@ -241,10 +274,10 @@ cav = FieldMap.from_file(
     name="HWR1",
     filepath="Fields/my_cavity.edz",    # 1-D E_z(z) RF electric — point
     length=300.0,                       #   this at YOUR field-map file
-    phase=-30.0,                        # synchronous phase φ_s
+    phase=-30.0,                        # synchronous phase φ_s, with p_flag=1
     frequency=162.5,                    # MHz
     aperture=20.0,                      # mm
-    p_flag=0,                           # relative phase
+    p_flag=1,
 )
 ```
 
@@ -264,7 +297,7 @@ linac_gen.elements.field_map.FieldMap(
     frequency: float = 0.0,       # MHz
     aperture: float = 0.0,        # mm
     n_steps: int = 100,
-    p_flag: int = 0,              # 0 = relative, 1 = SET_SYNC_PHASE calibration
+    p_flag: int = 0,              # 0 = line's clock, 1 = synchronous, 2 = entrance phase
     dx: float = 0.0, dy: float = 0.0, dz: float = 0.0,
     tilt_deg: float = 0.0,
     pitch_deg: float = 0.0, yaw_deg: float = 0.0,
@@ -286,11 +319,11 @@ linac_gen.elements.field_map.FieldMap(
 | `ke` | 1.0 | — | additional electric-channel amplitude factor |
 | `ki` | 0.0 | — | SC compensation intensity (needs `.scc` + active SC solver) |
 | `ka` | 1 | int | aperture flag (1 = use `.ouv` profile if present) |
-| `phase` | 0.0 | deg | RF phase offset |
+| `phase` | 0.0 | deg | RF phase, read as `p_flag` says |
 | `frequency` | 0.0 | MHz | RF frequency |
 | `aperture` | 0.0 | mm | round-aperture radius; 0 = no check |
 | `n_steps` | 100 | — | integration sub-steps |
-| `p_flag` | 0 | int | 1 = SET_SYNC_PHASE iterative phase calibration |
+| `p_flag` | 0 | int | [what `phase` means](#what-the-phase-means): 0 on the line's clock, 1 synchronous, 2 at the map's entrance |
 | `dx..yaw_deg` | 0.0 | mm/deg | misalignment (Misalignment mixin) |
 | `voltage_rel` | 0.0 | — | LLRF amplitude jitter (multiplies ke/kb) |
 | `phase_offset` | 0.0 | deg | LLRF phase jitter (adds to `phase`) |

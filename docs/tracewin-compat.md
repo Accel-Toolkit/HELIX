@@ -54,7 +54,7 @@ mark optional fields with their default.
 DRIFT     L(mm)  R(mm)=0  [Ry(mm)=None]  [x_shift(mm)=0]  [y_shift(mm)=0]
 QUAD      L(mm)  G(T/m)  R(mm)=0  [Θ(°)=0]  [G3(T/m²)=0]  [G4(T/m³)=0]  [G5(T/m⁴)=0]  [G6(T/m⁵)=0]  [GFR(mm)=0]
 SOLENOID  L(mm)  B(T)  R(mm)=0
-GAP       E0TL(V)  φs(°)  R(mm)=0  [P=0]
+GAP       E0TL(V)  φs(°)  R(mm)=0  [P=0: synchronous phase, 1: absolute]
 FIELD_MAP geom(int)  L(mm)  [θ(°)=0]  [R(mm)=0]  [kb=1]  [ke=1]  [Ki=0]  [Ka=1]  filename  [P=0]
 NCELLS    mode(0=2π,1=π,2=π&2π)  Nc  βg  EoT(V/m)  θs(°)  R(mm)  [P=0]  [kEoTi=0]  [kEoTo=0]  [dzi(mm)=0]  [dzo(mm)=0]  [βs Ts kT's k²T''s Ti … To …]
 BEND      α(°)  ρ(mm)  [N=0]  [R(mm)=0]  [HV=0]

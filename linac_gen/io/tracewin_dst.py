@@ -338,7 +338,9 @@ def warn_if_nonstandard_dst_header(beam) -> bool:
     (162.5 → 325 → 650, so the error would be ×4) but no project in the
     repo imports a ``.dst`` written after a jump — 34 of 35 are
     ``source=generate``, and the one importer reads a TraceWin file at
-    z = 0 on a line with zero FREQ cards.
+    z = 0 on a line with zero FREQ cards.  (Since 1.25 the beam's frequency
+    also counts for GAP and NCELLS cards with P = 1: a run started from such a
+    file takes their phase in degrees of the header's frequency.)
     """
     f_local = float(getattr(getattr(beam, "ref", None), "frequency", 0.0) or 0.0)
     f_bunch = float(getattr(beam, "bunch_frequency", 0.0) or 0.0)

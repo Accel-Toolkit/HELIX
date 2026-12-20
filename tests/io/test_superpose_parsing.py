@@ -11,7 +11,7 @@ import os
 import numpy as np
 import pytest
 
-from linac_gen.elements.field_map import FieldMap
+from linac_gen.elements.field_map import P_ENTRANCE, P_SYNC, FieldMap
 from linac_gen.elements.superposed_field_map import SuperposedFieldMap
 from linac_gen.io.tracewin_parser import parse_tracewin
 from linac_gen.io.tracewin_writer import write_tracewin
@@ -185,14 +185,17 @@ def test_no_position_zero_child_warns(maps):
         meta["warnings"]
 
 
-def test_sync_phase_binds_first_electric_child(maps):
+@pytest.mark.parametrize("before_cavity", [True, False])
+def test_sync_phase_binds_the_next_child(maps, before_cavity):
+    """Right before the cavity's map it sets the cavity; in front of the group it goes to the solenoid, as in
+    TraceWin (2.28 run of both: tests/io/test_tracewin_phase_rules.py)."""
     lat, meta = _parse(maps,
-        "FREQ 162.5\n"
-        "SET_SYNC_PHASE\n"
+        "FREQ 162.5\n" + "SET_SYNC_PHASE\n" * (not before_cavity) +
         "SUPERPOSE_MAP 0\n"
-        "FIELD_MAP 10 300 0 16 2.0 0 0 0 sol\n"       # static — skipped
+        "FIELD_MAP 10 300 0 16 2.0 0 0 0 sol\n"
+        + "SET_SYNC_PHASE\n" * before_cavity +
         "SUPERPOSE_MAP 30\n"
-        "FIELD_MAP 100 240 -30 16 0 1.0 0 0 cav\n"    # RF — binds
+        "FIELD_MAP 100 240 -30 16 0 1.0 0 0 cav\n"
         "DRIFT 10 16 0\nEND\n")
     sup = next(e for e in lat.elements
                if isinstance(e, SuperposedFieldMap))
@@ -202,8 +205,8 @@ def test_sync_phase_binds_first_electric_child(maps):
     rf = [c for c in kids
           if any(ch.is_electric for ch in c.field_data.channels)]
     assert len(static) == 1 and len(rf) == 1
-    assert static[0].p_flag == 0            # sync flag skipped the solenoid
-    assert rf[0].p_flag == 1                # ...and bound to the cavity
+    assert static[0].p_flag == 0
+    assert rf[0].p_flag == (P_SYNC if before_cavity else P_ENTRANCE)
 
 
 # ── writer round-trip ────────────────────────────────────────────────────
@@ -559,7 +562,7 @@ def test_null_map_consumes_set_sync_phase(maps):
         "FIELD_MAP 70 200 0 20 0 0 0 0 corr_x\n"
         "FIELD_MAP 100 300 -30 16 0 1.0 0 0 cav\nEND\n")
     cav = [e for e in lat.elements if isinstance(e, FieldMap)][0]
-    assert cav.p_flag == 0          # not silently switched to sync phase
+    assert cav.p_flag == P_ENTRANCE      # not silently switched to sync phase
 
 
 def test_missing_map_with_current_or_aperture_data_is_not_null(maps):

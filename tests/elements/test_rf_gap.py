@@ -336,3 +336,147 @@ def test_kick_matrix_matches_apply_kick():
     
     # Should agree for small x
     assert abs(xp_after_particle - xp_after_matrix) < 0.001 * abs(xp_after_particle + 1e-30)
+
+
+# ---- The charge a gap takes (abs_charge: a TraceWin GAP card) ----
+
+class TestRFGapAbsCharge:
+    """``abs_charge=True``: |q| in the gain and in the defocusing, so H- sees the gap a proton sees; the default keeps
+    the signed charge (the tests above)."""
+
+    @staticmethod
+    def _gap(**kw):
+        return RFGap("G", voltage=0.5, phase=-40.0, frequency=352.21, ttf=0.8, abs_charge=True, **kw)
+
+    @staticmethod
+    def _beam(species, w_kin=10.0):
+        b = _make_beam(species=species, n=40, w_kin=w_kin)
+        b.particles[:, :6] = np.random.default_rng(2).normal(size=(40, 6)) * [2.0, 2.0, 2.0, 2.0, 5.0, 0.02]
+        return b
+
+    def test_h_minus_is_kicked_as_a_positive_particle_of_its_mass(self):
+        from linac_gen.core.particle import Particle
+        plus, minus = (self._beam(Particle(H_MINUS.mass, q, "x")) for q in (1, -1))
+        for b in (plus, minus):
+            self._gap().apply_kick(b)
+        assert minus.ref.w_kin == plus.ref.w_kin == pytest.approx(10.0 + 0.4 * math.cos(math.radians(-40.0)))
+        assert np.array_equal(plus.particles, minus.particles)
+
+    def test_the_matrix_the_reference_and_the_inverse_take_it_too(self):
+        gap, beam = self._gap(), self._beam(H_MINUS)
+        start, entry = beam.particles.copy(), beam.ref.copy()
+        m, moved = gap.kick_matrix(entry), entry.copy()
+        gap.advance_ref(moved)
+        gap.apply_kick(beam)
+        assert moved.w_kin == beam.ref.w_kin > 10.0
+        assert m[1, 0] > 0.0 > m[5, 4] * -1.0              # defocusing, and late particles gain: a bunching phase
+        np.testing.assert_allclose(beam.particles[:, 1], (start[:, :6] @ m.T)[:, 1], atol=2e-3)
+        gap.inverse_kick(beam, entry)
+        np.testing.assert_allclose(beam.particles, start, atol=1e-12)
+
+    def test_the_matrix_cache_tells_the_two_apart(self):
+        from linac_gen.tracking.matrix_tracking import get_element_matrix
+        gap, cache = self._gap(), {}
+        ref = ReferenceParticle(species=H_MINUS, w_kin=10.0, frequency=352.21)
+        a = get_element_matrix(gap, ref, cache=cache)
+        gap.abs_charge = False
+        assert not np.allclose(a, get_element_matrix(gap, ref, cache=cache))
+
+    def test_a_gap_pickled_before_the_attribute_existed_takes_the_signed_charge(self):
+        gap = RFGap("G", voltage=0.5, phase=-40.0, frequency=352.21)
+        del gap.__dict__["abs_charge"]
+        assert gap.force_charge(H_MINUS) == -1
+
+
+# ---- An absolute phase (p_flag 1: a TraceWin GAP card with P = 1) ----
+
+class TestRFGapAbsolutePhase:
+    """The gap fires at the RF clock minus its phase.  TraceWin 2.28 gives that for both charges (|q|), a 60 kV GAP at
+    20 and 110 deg with P = 1 behind three cavities: -26.438 and -59.565 keV for H-, +9.695 and -42.368 keV for +1,
+    where HELIX has -26.421, -59.563, +9.688 and -42.375 (the cavities' maps are not in the repository)."""
+
+    @staticmethod
+    def _line(gap):
+        from linac_gen.core.lattice import Lattice
+        from linac_gen.elements.drift import Drift
+        lat = Lattice()
+        for el in (Drift("a", 333.0), gap, Drift("b", 120.0)):
+            lat.add(el)
+        return lat
+
+    @pytest.mark.parametrize("engine", ["multiparticle", "envelope", "matrix"])
+    @pytest.mark.parametrize("abs_charge", [True, False])
+    @pytest.mark.parametrize("species, f_gap", [(PROTON, 162.5), (H_MINUS, 162.5), (H_MINUS, 325.0)])
+    def test_every_engine_fires_it_at_the_clock_minus_its_phase(self, species, f_gap, abs_charge, engine):
+        """... the gap whose P = 0 phase is that difference, also one with a clock of its own: the card's phase
+        counts in degrees of the beam's frequency (TraceWin's numbers: tests/io/test_tracewin_phase_rules.py)."""
+        from linac_gen.core.simulation import Simulation
+        from linac_gen.tracking.envelope import EnvelopeSolver
+        from linac_gen.tracking.matrix_tracking import compute_transfer_matrix, reference_at
+        twiss = dict(alpha_x=0.0, beta_x=1.0, emit_x=0.2, alpha_y=0.0, beta_y=1.0, emit_y=0.2, alpha_z=0.0, beta_z=1.0,
+                     emit_z=0.2)
+
+        def ref():
+            return ReferenceParticle(species=species, w_kin=2.5, frequency=162.5, phi_s=12.0)
+
+        clock = reference_at(self._line(RFGap("g", 0.0, 0.0, 162.5)), ref(), 1).phi_s
+        fires = f_gap / 162.5 * (clock - 77.0)
+        gaps = [RFGap("g", 0.06, phase, f_gap, p_flag=p, abs_charge=abs_charge) for phase, p in ((77.0, 1), (fires, 0))]
+        assert gaps[0].phase != gaps[1].phase
+        out = []
+        for lat in map(self._line, gaps):
+            if engine == "multiparticle":
+                beam = Beam(ref=ref(), n_particles=30, current=0.0)
+                beam.particles[:, :6] = np.random.default_rng(4).normal(size=(30, 6)) * [1.0, 1.0, 1.0, 1.0, 5.0, 0.01]
+                rec = Simulation(lat, beam, space_charge=None).run()
+                out.append(np.concatenate([[rec.ref_w_kin[-1]], beam.particles.ravel()]))
+            elif engine == "envelope":
+                rec = EnvelopeSolver(lat, ref(), twiss, current=0.0).run()
+                out.append(np.array([rec.ref_w_kin[-1], rec.sigma_x[-1], rec.sigma_phi[-1]]))
+            else:
+                out.append(np.concatenate([[reference_at(lat, ref(), 3).w_kin],
+                                           compute_transfer_matrix(lat, ref()).ravel()]))
+        np.testing.assert_allclose(out[0], out[1], rtol=1e-9, atol=1e-12)
+        assert abs(out[0][0] - 2.5) > 1e-3
+
+    def test_it_is_the_ncells_of_one_gap(self):
+        """An NCELLS with P = 1, whose rule holds on a whole linac's deck, does the same at its gap."""
+        from linac_gen.elements.drift import Drift
+        from linac_gen.elements.ncells import NCells
+        from linac_gen.tracking.matrix_tracking import reference_at
+        cav = NCells("c", mode=1, n_cells=1, beta_g=0.073, eot_v_per_m=1e6, theta_s_deg=200.0, p_flag=1,
+                     frequency_mhz=162.5)
+        half = cav._gaps[0].z_center_mm
+        lat = self._line(RFGap("g", cav._gaps[0].voltage_mv, 200.0, 162.5, p_flag=1, abs_charge=True))
+        lat.elements[0], lat.elements[2] = Drift("a", 333.0 + half), Drift("b", cav.length - half + 120.0)
+        for species in (PROTON, H_MINUS):
+            ref = ReferenceParticle(species=species, w_kin=2.5, frequency=162.5)
+            a, b = (reference_at(x, ref, 3) for x in (lat, self._line(cav)))
+            assert a.w_kin == pytest.approx(b.w_kin, rel=1e-12) and abs(a.w_kin - 2.5) > 1e-2
+            assert a.phi_s == pytest.approx(b.phi_s, rel=1e-12)
+
+    def test_it_tracks_back(self):
+        gap = RFGap("g", 0.06, 77.0, 352.21, p_flag=1, abs_charge=True)
+        beam = _make_beam(species=H_MINUS, n=20, w_kin=2.5)
+        beam.ref.phi_s = 1234.5
+        beam.particles[:, :6] = np.random.default_rng(5).normal(size=(20, 6)) * [2.0, 2.0, 2.0, 2.0, 5.0, 0.02]
+        start, entry = beam.particles.copy(), beam.ref.copy()
+        gap.apply_kick(beam)
+        assert beam.ref.w_kin == pytest.approx(2.5 + 0.06 * math.cos(math.radians(entry.phi_s - 77.0)))
+        gap.inverse_kick(beam, entry)
+        np.testing.assert_allclose(beam.particles, start, atol=1e-12)
+
+    def test_a_line_with_a_frequency_change_tracks_back(self):
+        """The backward walk starts from a reference of its own: it has to know the input beam's frequency."""
+        from linac_gen.core.simulation import Simulation
+        from linac_gen.elements.lattice_commands import Freq
+        from linac_gen.tracking.backtrack import backtrack_distribution
+        lat = self._line(RFGap("g", 0.06, 77.0, 325.0, p_flag=1, abs_charge=True))
+        lat.elements.insert(1, Freq("FREQ", frequency_mhz=325.0))
+        beam = _make_beam(species=H_MINUS, n=20, w_kin=2.5)
+        beam.particles[:, :6] = np.random.default_rng(5).normal(size=(20, 6)) * [1.0, 1.0, 1.0, 1.0, 5.0, 0.01]
+        start, entry = beam.particles.copy(), beam.ref.copy()
+        Simulation(lat, beam, space_charge=None).run()
+        assert abs(beam.ref.w_kin - 2.5) > 1e-3
+        backtrack_distribution(lat, beam, entry)
+        np.testing.assert_allclose(beam.particles[:, :6], start[:, :6], atol=1e-9)

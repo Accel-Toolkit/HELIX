@@ -41,11 +41,33 @@ Conventions:
   child gets aperture 0 and a parser warning — add an empty map at
   position 0, as the TraceWin manual recommends.
 * **`SET_SYNC_PHASE` is container-aware**: the fixed-point calibration
-  walks the *whole* cluster span (β evolves under the summed fields)
-  while the voltage integral counts only the target cavity's own
-  E-channels, referenced to that cavity's window entry.  For a lone
-  `z0 = 0` RF child this degenerates exactly to the standalone
-  calibration.
+  walks the *whole* cluster span (β evolves under the summed fields).
+  For a lone `z0 = 0` RF child this degenerates exactly to the standalone
+  calibration.  With several cavities in the cluster the phase is the
+  synchronous phase of their **whole** RF field, as in TraceWin: the cavity
+  with the card is set so that its voltage and the others' add up to it
+  (until 1.24.1 HELIX set the phase of that cavity alone).  Only one cavity of
+  a cluster can do that: the reader warns where several have the card (TraceWin
+  2.28 gives no result for such a deck).  A run warns where the phase cannot be
+  reached because the other cavities have more voltage, and where it is reached
+  only with the cavities cancelling each other: TraceWin ends elsewhere there.
+  The card goes to the very next map, as in TraceWin, a
+  solenoid map too, which wastes it: put it right before the `SUPERPOSE_MAP`
+  of its cavity, as the deck writer does.  (Until 1.24.1 HELIX passed it over
+  a cluster's static maps to the first RF map; it names a cavity that no
+  longer gets it.)
+* **A child with no `SET_SYNC_PHASE`** has its phase at its own start, not at
+  the cluster's, as in TraceWin ([what the phase means](07_fieldmap.md#what-the-phase-means)).
+  That start counts as reached after a flight over `z0` at the speed the beam
+  enters the cluster with; what the other cavities of the cluster do to the speed
+  on the way does not move it.  With `P = 1` the same flight is taken off the
+  line's clock, so the phase at the child's start is the card's plus the clock at
+  the cluster's entrance.  The `P` of the cluster's **first card** holds for all
+  its maps, a solenoid map's `P` too, whatever the later cards say: the reader
+  does the same and says so.  Clusters of two and three cavities, with every mix
+  of `P` and `SET_SYNC_PHASE`, agree with TraceWin 2.28 within 25 eV.  A
+  cluster built in Python keeps its `p_flag` 0 maps on the plain clock unless
+  `clock_at_start=True`; the deck writer says so.
 * **Misalignment / `ERROR_CAV` apply cluster-wide** (rigid container
   wrap).  TraceWin applies them per card — a documented divergence;
   the parser warns when alignment errors land on a container.
@@ -202,7 +224,10 @@ multi-particle stepping and in the envelope / matrix fitted maps alike,
 so a solenoid with unpowered 3-D correctors superposed on it matches
 the solenoid alone.  3-D children are integrated with the
 container's kick-drift walk (the global DKD selection for standalone
-`FieldMap3D` does not apply inside a cluster).  The Sacherer envelope
+`FieldMap3D` does not apply inside a cluster).  In a cluster with a
+child that has a static magnetic channel (a solenoid, a corrector) the
+B_z turn of (x′, y′) is an exact rotation, as in
+[FieldMap](07_fieldmap.md); clusters of RF maps keep the explicit kick.  The Sacherer envelope
 reads a straight cluster as the sum of its children's on-axis B_z over
 their windows (a corrector child's too).  Its steering-corrector children
 (dipole fields on the axis) are left out while, summed, they bend the

@@ -11,7 +11,7 @@ accelerating cavity without the cost of a full field-map integration.
 |---|---|---|
 | Keyword | `GAP V φ_s aperture [p_flag]` | `RFGap(name, voltage, phase, frequency, ...)` |
 | V | peak voltage (MV) — `e0tl = V·T` | same `voltage` |
-| φ_s | synchronous phase (deg) | same `phase` |
+| φ_s | synchronous phase (deg); with `P = 1` absolute | same `phase`, with `p_flag=1` |
 | frequency | inferred from current FREQ card | passed explicitly |
 | TTF | implicit (folded into V) | explicit `ttf` parameter |
 
@@ -20,6 +20,31 @@ Conventions:
 * HELIX `voltage` is the **peak** voltage V₀ — the gap's
   energy-gain-per-particle is q·V₀·T·cos(φ_s) where T is the transit-
   time factor.
+* The **charge**: a gap from a TraceWin `GAP` card takes |q|, as TraceWin
+  does, so φ_s = −30° accelerates H⁻ and protons alike
+  (`abs_charge=True`; until 1.24.1 such a card slowed H⁻ down).  A gap
+  built in Python, or by the MAD-X, MAD8 and elegant importers, takes the
+  signed charge unless told otherwise: H⁻ gains at 180°.  Saved as a
+  `.dat`, an H⁻ gap from a MAD-X or MAD8 file is written half a turn away,
+  so its card gives the same kick.
+* With **`P = 1`** (`p_flag=1`) the card's phase is absolute: the gap fires at
+  the phase of the line's clock as the beam reaches it, minus φ_s, as in
+  TraceWin and as an [NCELLS](18_ncells.md) with `P = 1`.  HELIX read it as
+  `P = 0` until 1.24.1.  φ_s counts in degrees of the input beam's frequency:
+  behind a `FREQ` change it is multiplied by the ratio of the gap's frequency to
+  the beam's, as in TraceWin and as an NCELLS's.  The beam's frequency is the one
+  set for the beam of the run, also where the run starts in the middle of a
+  line.  Where it
+  does not fit the gap's, no whole multiple or fraction of it, φ_s is taken in
+  the gap's own degrees instead: such a frequency was mistyped or never set, as
+  in a run of a bare deck without `--freq`.  A run says which of the two it
+  does.  At another frequency `phase`, and with it a knob or an error on it,
+  counts in the card's degrees, `phase_offset` (`ERROR_CAV`) in the gap's.
+  `SET_SYNC_PHASE` before it changes nothing, in
+  TraceWin too.  `P = 2` and `3` are not implemented: the deck reader warns and
+  reads them as 0.  The gap itself then gains what it gains in TraceWin, which
+  also moves the clock of later cavities with `P = 1`.  A ring has no such clock,
+  so ring mode refuses the gap.
 * `ttf=1.0` is the default; the TraceWin convention often folds
   T into V₀ giving a smaller "effective" V₀.
 * `voltage_rel`, `phase_offset`, `frequency_offset` are the
@@ -121,13 +146,14 @@ linac_gen.elements.rf_gap.RFGap(
     frequency: float,             # MHz
     ttf: float = 1.0,             # transit-time factor T
     aperture: float = 0.0,        # mm
-    p_flag: int = 0,              # TraceWin phase-mode flag
+    p_flag: int = 0,              # 1: absolute phase (the clock minus it)
     dx: float = 0.0, dy: float = 0.0, dz: float = 0.0,
     tilt_deg: float = 0.0,
     pitch_deg: float = 0.0, yaw_deg: float = 0.0,
     voltage_rel: float = 0.0,
     phase_offset: float = 0.0,    # deg, additive
     frequency_offset: float = 0.0,
+    abs_charge: bool = False,     # True: |q| in the gain (a TraceWin GAP card)
 )
 ```
 
@@ -137,8 +163,10 @@ linac_gen.elements.rf_gap.RFGap(
 | `phase` | (required) | deg | synchronous phase; -30° is a typical proton-linac value |
 | `frequency` | (required) | MHz | local RF frequency |
 | `ttf` | 1.0 | — | transit-time factor |
+| `p_flag` | 0 | — | 0: `phase` is the phase the gap fires at; 1: it fires at the line's clock minus `phase` |
 | `voltage_rel` | 0.0 | — | LLRF amplitude error (gaussian σ for tolerance studies) |
 | `phase_offset` | 0.0 | deg | LLRF phase error |
+| `abs_charge` | False | — | the gain and the RF defocusing take \|q\| instead of the signed charge |
 | `frequency_offset` | 0.0 | MHz | LLRF frequency error: the cavity beats against the clock from its own entrance; the reference phase does not move |
 
 ### Properties

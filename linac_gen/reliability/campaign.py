@@ -342,19 +342,19 @@ class ReliabilityCampaign:
             _log.warning("no foil element: the foil leg will be skipped")
         # pins for both engines
         from linac_gen.cli.common import make_sc_config, make_step_config
-        from linac_gen.reliability.pins import harvest_pins
+        from linac_gen.reliability.pins import PHASE_RULES, harvest_pins
         env_solver = (spec.forward or {}).get("env_solver", "matrix")
-        pins = {}
+        pins = {"phase_rules": PHASE_RULES}
         p_env = harvest_pins(lat, cfg, mode="envelope", env_solver=env_solver)
         pins["env"] = {"overrides": [list(o) for o in p_env.overrides], "pins": p_env.pins,
-                       "kinds": p_env.kinds, "skipped": list(p_env.skipped)}
+                       "kinds": p_env.kinds, "clocks": p_env.clocks, "skipped": list(p_env.skipped)}
         if (spec.forward or {}).get("mode") == "mp" or (spec.forward or {}).get("mp_verify", {}).get("critical") \
                 or (spec.compensation or {}).get("verify_mp"):
             sc = make_sc_config(cfg, conv, dict(spec.numerics or {}))
             st = make_step_config(conv, dict(spec.numerics or {}))
             p_mp = harvest_pins(lat, cfg, mode="mp", sc_config=sc, step_config=st)
             pins["mp"] = {"overrides": [list(o) for o in p_mp.overrides], "pins": p_mp.pins,
-                          "kinds": p_mp.kinds, "skipped": list(p_mp.skipped)}
+                          "kinds": p_mp.kinds, "clocks": p_mp.clocks, "skipped": list(p_mp.skipped)}
         # error budget audit
         if (spec.legs or {}).get("imperfections", True) and (spec.error_budget or {}).get("element"):
             from linac_gen.reliability.errors import (ErrorBudget, audit_or_raise,
@@ -419,6 +419,37 @@ class ReliabilityCampaign:
             raise RuntimeError("the recorded plan no longer matches the spec -- refusing to "
                                "mix plans")
         return c
+
+    def _check_phase_rules(self) -> None:
+        """Refuse to add runs to a campaign made when HELIX set or froze the
+        phases of its cavities by other rules: old and new results would not
+        belong together."""
+        from linac_gen.cli.common import build_ref
+        from linac_gen.reliability.pins import (
+            PHASE_RULES,
+            cavities_frozen_otherwise,
+            cavities_read_otherwise,
+        )
+        self.pins("envelope")                       # reads pins.json
+        rules = int(self._pins.get("phase_rules") or 1)
+        if rules >= PHASE_RULES:
+            return
+        lat, cfg, _conv = self._load()
+        again = "-- create it again; its stored results can still be read"
+        ref = build_ref(cfg)
+        names = cavities_read_otherwise(lat, ref.species.charge, ref.f_beam) if rules < 2 else []
+        if names:
+            raise RuntimeError(
+                f"this campaign was made by HELIX 1.24.1 or older, which read the phase of "
+                f"{len(names)} of its cavities otherwise (e.g. {names[0]!r}: FIELD_MAP without "
+                f"SET_SYNC_PHASE, GAP for a negative beam, or NCELLS with P = 1 at another frequency "
+                f"than the beam's) {again}")
+        names = cavities_frozen_otherwise(lat)
+        if names and "frozen" in (self.spec.phase_pin or {}).get("brackets", ["rephased", "frozen"]):
+            raise RuntimeError(
+                f"this campaign was made by HELIX 1.24.1 or older, whose frozen-phase runs let "
+                f"{len(names)} of its cavities (e.g. {names[0]!r}) follow a beam that arrives late, "
+                f"so its frozen-phase results are wrong {again}")
 
     # ------------------------------------------------------------------ plan
     def _cases(self):
@@ -1021,6 +1052,7 @@ class ReliabilityCampaign:
         """Execute every pending item of the selected legs (all by
         default), waves in dependency order, then :meth:`summarize`.
         Returns the summary path, or ``None`` when stopped."""
+        self._check_phase_rules()
         legs = tuple(legs) if legs else LEGS
         ex = self.spec.execution or {}
         if max_workers is None:

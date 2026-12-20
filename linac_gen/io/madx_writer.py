@@ -759,11 +759,14 @@ def write_madx(lattice: Lattice, filepath, ref: ReferenceParticle, *,
             # and so what the orbit the maps after it are written about gains
             phase = (wgap._operating_phase(r_gap) if r_gap is not None
                      else float(elem.effective_phase))
+            if getattr(elem, "p_flag", 0) == 1:             # the clock's, many turns
+                phase = (phase + 180.0) % 360.0 - 180.0
             lag = (phase + 90.0) / 360.0
             # MAD-X does not multiply the RF kick by the beam charge;
-            # HELIX gains q·V·T·cos φs.  A signed volt carries sign(q) so
-            # the reference gain AND the phase slope match for H⁻ / ions.
-            volt *= 1.0 if float(ref.species.charge) >= 0 else -1.0
+            # HELIX gains q·V·T·cos φs, or |q|·V·T·cos φs for a TraceWin GAP
+            # card.  A signed volt carries the sign of the charge the gap
+            # takes, so the reference gain AND the phase slope match for H⁻ / ions.
+            volt *= 1.0 if elem.force_charge(ref.species) >= 0 else -1.0
             defs.append(f"{nm}: RFCAVITY, l=0, volt={_fmt(volt)}, "
                         f"lag={_fmt(lag)}, freq={_fmt(freq)};")
             members.append(f"  {nm}, at={at};")

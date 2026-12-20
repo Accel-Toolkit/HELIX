@@ -1,14 +1,15 @@
 """FREQ card as an active lattice command (machine-clock switch at the card).
 
 TraceWin semantics: the RF reference clock changes AT the FREQ card, not at
-the first downstream RF element.  With beam frequency ≠ lattice FREQ (the
-PIP-II HB650 example: 804.6 vs 804.96) the old first-cavity switch left the
+the first downstream RF element.  With beam frequency ≠ lattice FREQ (a
+benchmark was run with 804.6 vs 804.96) the old first-cavity switch left the
 clock ~0.5° behind TraceWin's over the entrance section — enough to seed a
 spurious relative synchrotron oscillation (σ_φ correlation 0.929 → 0.940
 after the fix, validated against the TraceWin reference run).
 """
 import os
 import tempfile
+import warnings
 
 import numpy as np
 import pytest
@@ -62,6 +63,53 @@ def test_apply_command_switches_clock_time_continuously():
     Freq("FREQ_X", frequency_mhz=200.0).apply_command(TrackState(ref=ref))
     assert ref.frequency == pytest.approx(200.0)
     assert ref.phi_s == pytest.approx(2000.0)       # ω₂t = (f₂/f₁)·ω₁t
+
+
+@pytest.mark.parametrize("beam, deck, said", [
+    (804.6, 804.96, "not quite the beam frequency, 804.6 MHz: 0.045 % off"),
+    (804.96, 804.6, "not quite the beam frequency, 804.96 MHz: 0.045 % off"),
+    (201.0, 804.96, "not quite 4 times the beam frequency, 201 MHz: 0.119 % off"),
+    (325.1, 162.5, "not quite the beam frequency divided by 2, 325.1 MHz: 0.031 % off"),
+    (201.24, 804.96, ""), (162.5, 325.0, ""), (650.0, 162.5, ""),       # fits
+    (352.21, 352.2, ""), (144.444, 1300.0, ""),                         # fits but for the digits
+    (162.5, 243.75, ""), (1.0, 52.005, ""),                             # nowhere near
+])
+def test_a_frequency_that_almost_fits_the_beams_is_said(beam, deck, said):
+    ref = ReferenceParticle(species=H_MINUS, w_kin=116.1, frequency=beam)
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        for other in (ref.copy(), ref):                         # said once for a reference and its copies
+            Freq("FREQ_X", frequency_mhz=deck).apply_command(TrackState(ref=other))
+            Freq("FREQ_Y", frequency_mhz=beam).apply_command(TrackState(ref=other))
+            Freq("FREQ_X", frequency_mhz=deck).apply_command(TrackState(ref=other))
+    assert len(seen) == bool(said) and said in "".join(str(w.message) for w in seen)
+    assert ref.f_beam == beam == ref.copy().f_beam and ref.frequency == deck
+
+
+def test_an_llrf_offset_is_no_mistyped_frequency():
+    ref = ReferenceParticle(species=H_MINUS, w_kin=116.1, frequency=162.5)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        ref.switch_clock(162.5, 162.6)
+        ref.switch_clock(325.0, 325.2)
+        ref.copy().switch_clock(325.2, quiet=True)              # (a chart that puts a reference on a run's clock)
+
+
+@pytest.mark.parametrize("f_beam, f, k, said", [
+    (162.5, 162.5, 1.0, ""), (162.5, 325.0, 2.0, "multiplied by 2."), (650.0, 325.0, 0.5, "multiplied by 0.5."),
+    (804.6, 804.96, 804.96 / 804.6, "multiplied by 1.00045."),
+    (352.21, 804.96, 1.0, "does not fit"), (162.5, 804.96, 1.0, "does not fit"),      # HELIX's defaults, for one
+    (1.0, 805.0, 805.0, "multiplied by 805."), (0.0, 325.0, 1.0, ""),
+])
+def test_what_an_absolute_phase_is_multiplied_by(f_beam, f, k, said):
+    """As TraceWin does, where the beam's frequency fits the cavity's; a beam frequency that does not was never set."""
+    from linac_gen.core.reference import per_beam_degree
+    ref = ReferenceParticle(species=H_MINUS, w_kin=116.1, frequency=f)
+    ref.f_beam = f_beam
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        assert [per_beam_degree(r, f) for r in (ref, ref.copy(), ref)] == [k] * 3
+    assert len(seen) == bool(said) and said in "".join(str(w.message) for w in seen)
 
 
 def test_apply_command_noop_when_frequency_equal():

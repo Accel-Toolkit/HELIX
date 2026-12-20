@@ -28,6 +28,7 @@ TraceWin ``NCELLS`` operands (in order):
 """
 from __future__ import annotations
 
+import copy
 import warnings
 from dataclasses import dataclass
 from typing import Optional
@@ -35,7 +36,9 @@ from typing import Optional
 import numpy as np
 
 from linac_gen.core.constants import C_LIGHT
+from linac_gen.core.reference import per_beam_degree
 from linac_gen.elements.base import DerivedGeometry, FieldMapElement, angle_nearest, wrap_deg
+from linac_gen.elements.field_map import clock_slip_deg
 from linac_gen.core.beam import transport_alive
 
 
@@ -176,7 +179,8 @@ class NCells(DerivedGeometry, FieldMapElement):
     eot_v_per_m : float
         Effective gap field EoT (V/m).  Per-cell gap voltage = EoT·Lc.
     theta_s_deg : float
-        RF phase θs at the first gap (deg).
+        RF phase θs at the first gap (deg; with ``p_flag`` 1 in degrees of the input
+        beam's frequency, as on TraceWin's card).
     aperture_mm, p_flag, k_eot_i, k_eot_o, dz_i_mm, dz_o_mm
         TraceWin operands 6-11 (aperture; phase mode 0/1/2; input/output field
         corrections; first/last gap displacements).
@@ -211,6 +215,16 @@ class NCells(DerivedGeometry, FieldMapElement):
     _DERIVED_FROM = {"length": "the mode, the cell count, beta_g and the frequency (and with beta_g <= 0 "
                                "the beam, when it arrives)",
                      "beta_s": "the transit-time table"}
+
+    # A held cavity (elements.phase_hold): the clock at the first gap on the design
+    # pass, see FieldMap.sync_clock_pin (θs counts from the first gap); and with
+    # βg<=0 the β each cell was sized for then, "0.0810,0.0822,...": the cavity does
+    # not change with the beam that comes later.
+    sync_clock_pin: float | None = None
+    # θs with P = 1 as the last run took it (:meth:`_absolute_theta`), for the charts
+    _theta_at_run: float | None = None
+    cells_pin: str | float | None = None
+    _cell_betas: str | None = None
 
     # Multibunch hybrid-replay channel (linac_gen/train/replay.py):
     # static transverse HOM kick [mrad] consumed once at element ENTRY
@@ -421,15 +435,19 @@ class NCells(DerivedGeometry, FieldMapElement):
 
     def _build_gaps_fixed(self, beta: float) -> list[_Gap]:
         """Gap list for a fixed β (βg>0): geometry independent of dynamics."""
+        return self._gaps_for([beta] * self.n_cells)[0]
+
+    def _gaps_for(self, betas) -> tuple[list[_Gap], float]:
+        """The gaps of cells sized for ``betas``, one each, and their length (mm)."""
         gaps = []
         z = 0.0
-        for k in range(self.n_cells):
+        for k, beta in enumerate(betas):
             le, ls, lc = self._cell_dims(k, beta)
             gaps.append(_Gap(z_center_mm=z + le,
                              voltage_mv=self._gap_voltage_mv(k, lc),
                              kind=self._cell_kind(k)))
             z += lc
-        return gaps
+        return gaps, z
 
     def _build_gaps_running(self, ref) -> list[_Gap]:
         """Gap list for βg≤0: cell length follows the running velocity.
@@ -439,6 +457,14 @@ class NCells(DerivedGeometry, FieldMapElement):
         validatable against ``fnalscl.dat`` (all βg>0); gated behind synthetic
         βg≤0 tests only.
         """
+        if self.cells_pin is not None:
+            betas = [float(b) for b in str(self.cells_pin).split(",")]
+            if len(betas) != self.n_cells:
+                raise ValueError(f"NCELLS {self.name!r}: cells_pin holds {len(betas)} cells, the cavity has "
+                                 f"{self.n_cells}")
+            gaps, length = self._gaps_for(betas)
+            self._set_derived("length", length)
+            return gaps
         rf = ref.copy()
         if self.frequency_mhz > 0:
             rf.switch_clock(self.frequency_mhz)
@@ -454,8 +480,10 @@ class NCells(DerivedGeometry, FieldMapElement):
         else:
             self._phi_s_at_gap1 = rf.phi_s
         gaps = []
+        betas = []
         z = 0.0
         for k in range(self.n_cells):
+            betas.append(repr(float(rf.beta)))
             le, ls, lc = self._cell_dims(k, rf.beta)
             gap = _Gap(z_center_mm=z + le,
                        voltage_mv=self._gap_voltage_mv(k, lc),
@@ -468,6 +496,7 @@ class NCells(DerivedGeometry, FieldMapElement):
                          * self._ttf_correction(rf.beta, gap.kind) * np.cos(phi))
             self._ref_drift(rf, ls)
             z += lc
+        self._cell_betas = ",".join(betas)
         self._set_derived("length", z)
         return gaps
 
@@ -501,7 +530,9 @@ class NCells(DerivedGeometry, FieldMapElement):
           π-mode).
         * P=1 absolute   : ``ref.phi_s − θs`` — the phase the beam SEES against
           the global RF clock; θs grows down the linac so this holds the design
-          synchronous phase.  Validated against TraceWin (see the module header).
+          synchronous phase.  θs counts in degrees of the input beam's frequency
+          (:meth:`_absolute_theta`).  Validated against TraceWin (see the module
+          header).
         * P=0/2 relative : θs + (running clock − gap-1 clock) → θs at gap 1.
         """
         theta = self.theta_s_deg + self.phase_offset
@@ -510,12 +541,21 @@ class NCells(DerivedGeometry, FieldMapElement):
         # counts theta the other way); its correction on the clock, read here
         # only by P=1
         shift = float(getattr(ref, "rf_shift", 0.0))
+        if self.sync_clock_pin is not None and (self.sync_phase or self.p_flag != 1):
+            theta += clock_slip_deg(self.sync_clock_pin, self._phi_s_at_gap1, ref)
         if self.sync_phase:
             off = self._sync_offset_deg or 0.0
             return np.deg2rad(theta - off + (phi_run - self._phi_s_at_gap1) + shift)
         if self.p_flag == 1:
-            return np.deg2rad(phi_run + float(getattr(ref, "rf_rephase", 0.0)) - theta + shift)
+            return np.deg2rad(phi_run + float(getattr(ref, "rf_rephase", 0.0)) - self._absolute_theta(ref) + shift)
         return np.deg2rad(theta + (phi_run - self._phi_s_at_gap1) + shift)
+
+    def _absolute_theta(self, ref) -> float:
+        """θs of a P=1 cavity in degrees of its own frequency.  The card's counts in
+        degrees of the input beam's, as in TraceWin 2.28: at another frequency it is
+        multiplied by the ratio of the two.  A phase error is in the cavity's degrees."""
+        f = self.frequency_mhz if self.frequency_mhz > 0 else ref.frequency
+        return self.theta_s_deg * per_beam_degree(ref, f) + self.phase_offset
 
     def _calibrate_sync_phase(self, ref_entry) -> None:
         """SET_SYNC_PHASE calibration: find ψ so θs is the synchronous phase.
@@ -576,6 +616,27 @@ class NCells(DerivedGeometry, FieldMapElement):
             rf.w_kin += amp * np.cos(phi_in + phi_run)
             z = gap.z_center_mm
         return re_v, im_v
+
+    def synchronous_phase_deg(self, ref) -> float:
+        """The synchronous phase (deg, 0 = crest) the cavity works at for a reference
+        that enters it in the state ``ref``: the one SET_SYNC_PHASE sets, or the phase
+        of the voltage its gaps add up to when the first fires at the card's phase.
+        Nothing on the cavity or ``ref`` changes."""
+        cav, r = copy.copy(self), ref.copy()
+        if self.frequency_mhz > 0 and r.frequency > 0 and self.frequency_mhz != r.frequency:
+            r.switch_clock(self.frequency_mhz)
+        if self.sync_phase and self.sync_phase_pin is None and self.sync_clock_pin is None:
+            phi = self.theta_s_deg + self.phase_offset + float(getattr(r, "rf_shift", 0.0))
+        else:
+            cav._sync_offset_deg = None
+            cav.prepare_reference(r)
+            cav._snapshot_entry(r)
+            at_gap1 = r.copy()
+            at_gap1.phi_s = cav._phi_s_at_gap1
+            phi = float(np.rad2deg(cav._phi_gap_rad(at_gap1, cav._gaps[0])))
+            re_v, im_v = cav._probe_voltage_integral(r, phi)
+            phi += float(np.rad2deg(np.arctan2(im_v, re_v)))
+        return phi if abs(phi) <= 180.0 else (phi + 180.0) % 360.0 - 180.0
 
     # ------------------------------------------------------------------ #
     # Drift + gap primitives (mirror Drift.track / RFGap.apply_kick)
@@ -726,7 +787,8 @@ class NCells(DerivedGeometry, FieldMapElement):
         the relative/sync phase references gap 1 (φ(gap 1) = θs), matching
         TraceWin's "phase at the first gap" definition.
         """
-        self._phi_s_at_entrance = ref.phi_s
+        self._mark_entrance(ref)
+        self._theta_at_run = self._absolute_theta(ref)
         gaps = self._ensure_gaps(ref)
         if gaps and ref.beta > 0 and ref.wavelength > 0:
             self._phi_s_at_gap1 = (ref.phi_s + 360.0 * gaps[0].z_center_mm
@@ -955,6 +1017,7 @@ class NCells(DerivedGeometry, FieldMapElement):
         self._next_gap = 0
         self._phi_s_at_entrance = 0.0
         self._phi_s_at_gap1 = 0.0
+        self._theta_at_run = None
         self._sync_offset_deg = None
         if self.beta_g <= 0:
             self._gaps = None          # β-dependent geometry: re-resolve per run

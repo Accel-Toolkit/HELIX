@@ -17,6 +17,7 @@ import pytest
 from linac_gen.core.particle import H_MINUS, PROTON
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.elements.drift import Drift
+from linac_gen.elements.field_map import P_ENTRANCE
 from linac_gen.elements.lattice_commands import Freq
 from linac_gen.surrogates import registry, training
 from linac_gen.surrogates.base import (
@@ -463,14 +464,23 @@ def test_the_phase_input_follows_the_shift_from_the_training(phi_s, shift):
     assert _phase_input(surr, _at(F_OLD, phi_s=phi_s)) == pytest.approx(el.phase + shift, abs=1e-9)
 
 
-def test_a_field_map_whose_p_flag_is_not_1_follows_it_too():
-    """As its native map does: every p_flag but 1 is relative to the running phase."""
-    a, b = _cavity(F_OLD, p_flag=2), _cavity(F_OLD, p_flag=2)
+def test_a_field_map_whose_p_flag_is_not_known_follows_it_too():
+    """As its native map does: every p_flag but P_SYNC (1) and P_ENTRANCE (2) is relative to the running phase."""
+    a, b = _cavity(F_OLD, p_flag=3), _cavity(F_OLD, p_flag=3)
     b.phase = a.phase + 40.0
     np.testing.assert_allclose(a.fitted_matrix(_at(F_OLD, phi_s=40.0)), b.fitted_matrix(_at(F_OLD)),
                                rtol=1e-9, atol=1e-9)
     surr = _surrogate(a, np.eye(6), train_frequency_mhz=F_OLD, train_phi_s_deg=100.0, **PHASE)
     assert _phase_input(surr, _at(F_OLD, phi_s=110.0)) == pytest.approx(a.phase + 10.0, abs=1e-9)
+
+
+def test_a_field_map_at_its_entrance_phase_does_not_follow_it():
+    """P_ENTRANCE (a TraceWin card with P = 0): the native map is the same at every running phase, so nothing shifts."""
+    a = _cavity(F_OLD, p_flag=P_ENTRANCE)
+    np.testing.assert_allclose(a.fitted_matrix(_at(F_OLD, phi_s=40.0)), a.fitted_matrix(_at(F_OLD)), rtol=1e-9, atol=1e-9)
+    surr = _surrogate(a, np.eye(6), train_frequency_mhz=F_OLD, train_phi_s_deg=100.0, **PHASE)
+    assert surr._running_phase_input() is None
+    assert _phase_input(surr, _at(F_OLD, phi_s=110.0)) == pytest.approx(a.phase, abs=1e-9)
 
 
 def test_an_ncells_keeps_its_own_convention():

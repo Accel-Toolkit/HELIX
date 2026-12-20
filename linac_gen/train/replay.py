@@ -7,9 +7,10 @@ slot the per-cavity state a tracked bunch would have seen there:
 
   * applied ``voltage_rel`` / ``phase_offset`` (prior-composed — exactly
     what the tracked entry hook writes onto the element),
-  * the design-pass ``sync_phase_pin`` values (the LLRF-fixed operating
-    point; without them a fresh lattice would re-calibrate psi against
-    the LOADED voltage — the SET_SYNC_PHASE trap), and
+  * the design-pass ``sync_phase_pin`` / ``sync_clock_pin`` values (the
+    LLRF-fixed operating point; without them a fresh lattice would
+    re-calibrate psi against the LOADED voltage — the SET_SYNC_PHASE trap
+    — and phase every cavity on the bunch's own arrival), and
   * (hom channel on) the per-cavity dipole-HOM kick (dxp, dyp) that
     bunch receives at entry.
 
@@ -39,10 +40,10 @@ Replay branches:
 
 Documented v1 approximations / contracts:
 
-* **No pass-2 → pass-1 feedback**: the fast recursion's loss-free,
-  rigid-time-of-flight state is final; replayed bunches do not update
-  the phasor histories (a replay that loses particles would, in a
-  coupled world, load the cavities slightly less for later bunches).
+* **No pass-2 → pass-1 feedback**: the fast recursion's loss-free
+  state is final; replayed bunches do not update the phasor histories
+  (a replay that loses particles would, in a coupled world, load the
+  cavities slightly less for later bunches).
 * Replays are MP only (the deliverable of the hybrid mode is full-MP
   fidelity; envelope replays add nothing over mode="envelope").
 * ``physics.direct_sc`` composes into the replays with the pattern
@@ -69,6 +70,7 @@ import warnings
 
 import numpy as np
 
+from linac_gen.elements.phase_hold import PHASE_RULES
 from linac_gen.train.config import TrainConfig
 from linac_gen.train.results import TrainResults
 
@@ -77,7 +79,7 @@ _MISSING = object()
 #: Element attributes the replay override transport may touch (single
 #: source of truth for application, snapshot and teardown).
 REPLAY_ATTRS = ("voltage_rel", "phase_offset", "sync_phase_pin",
-                "hom_kick_x", "hom_kick_y")
+                "sync_clock_pin", "cells_pin", "hom_kick_x", "hom_kick_y")
 
 
 # ---------------------------------------------------------------------------
@@ -118,13 +120,13 @@ def lattice_fingerprint(lattice) -> str:
     return f"{len(names)}:{digest[:16]}"
 
 
-def build_overrides(loading: dict, hom: dict, pins: dict) -> list:
+def build_overrides(loading: dict, hom: dict, pins) -> list:
     """Serialise one bunch's recorded per-cavity state into
     ``(selector, value)`` pairs for ``apply_element_override``.
 
     ``loading``: {(element_index, name): (voltage_rel, phase_offset)};
     ``hom``:     {(element_index, name): (dxp_mrad, dyp_mrad)};
-    ``pins``:    {element_index: psi_deg}.
+    ``pins``:    ``TrainResults.pin_overrides``, or {element_index: psi_deg}.
 
     Selectors use the unambiguous 1-based ``@index`` form (deck names
     need not be unique).  Zero HOM kicks are skipped — the tracked hook
@@ -142,26 +144,32 @@ def build_overrides(loading: dict, hom: dict, pins: dict) -> list:
             out.append((f"@{idx + 1}.hom_kick_x", float(kx)))
         if float(ky) != 0.0:
             out.append((f"@{idx + 1}.hom_kick_y", float(ky)))
-    for idx, psi in sorted(pins.items()):
-        out.append((f"@{idx + 1}.sync_phase_pin", float(psi)))
-    return out
+    if isinstance(pins, dict):
+        pins = [(f"@{idx + 1}.sync_phase_pin", psi)
+                for idx, psi in sorted(pins.items())]
+    return out + [(sel, value if isinstance(value, str) else float(value)) for sel, value in pins]
 
 
 def overrides_for_tracked_slot(results: TrainResults, slot: int) -> list:
     """Override list reconstructing bunch ``slot`` of a TRACKED
     TrainRunner run from its own recorded applied values — the
     lossless-construction seam (anchor test 1)."""
-    if results.pins_unindexed:
+    if results.pins_unindexed:          # a file older than the @N.J selectors
         raise NotImplementedError(
-            "replay override transport cannot address pinned "
-            "SuperposedFieldMap children (not top-level elements): "
+            "these train results hold pins of SuperposedFieldMap children "
+            "without their address (written by HELIX 1.24.1 or older): "
             + ", ".join(results.pins_unindexed))
+    if results.phase_rules < PHASE_RULES:
+        warnings.warn(
+            "these multi-bunch results were written by HELIX 1.24.1 or older, which read the phase of some "
+            "cavities otherwise (release notes of 1.25.0): with such a deck a replay does not repeat them",
+            stacklevel=2)
     slot = int(slot)
     loading = {(i, n): v for (s, i, n), v in results.applied_loading.items()
                if s == slot}
     hom = {(i, n): v for (s, i, n), v in results.applied_hom.items()
            if s == slot}
-    return build_overrides(loading, hom, results.pin_by_index)
+    return build_overrides(loading, hom, results.pin_overrides)
 
 
 # ---------------------------------------------------------------------------
@@ -173,7 +181,7 @@ class HybridReplayRunner:
 
     Composition, not inheritance: pass 1 IS a FastPulseRunner (which
     validates the whole TrainRunner lifecycle — sidecar, periodic_phase,
-    bunch-rate reconciliation, FREQ-jump warning — on construction);
+    bunch-rate reconciliation — on construction);
     pass 2 is plain ``Simulation`` runs over transported overrides.
     """
 
@@ -280,6 +288,11 @@ class HybridReplayRunner:
 
     # ------------------------------------------------------------------
     def run(self) -> TrainResults:
+        from linac_gen.elements.phase_hold import each_place_its_own
+        with each_place_its_own(self.lattice):
+            return self._run()
+
+    def _run(self) -> TrainResults:
         res1 = self._p1.run()
         results = TrainResults(self.train, "hybrid")
         # Save-time context (M7) — same references the fast pass carried.
@@ -290,13 +303,8 @@ class HybridReplayRunner:
         results.design_result = res1.design_result
         results.pins = dict(res1.pins)
         results.pin_by_index = dict(res1.pin_by_index)
-        results.pins_unindexed = list(res1.pins_unindexed)
+        results.pin_overrides = list(res1.pin_overrides)
         results.fast = res1.fast
-        if results.pins_unindexed:
-            raise NotImplementedError(
-                "replay override transport cannot address pinned "
-                "SuperposedFieldMap children (not top-level elements): "
-                + ", ".join(results.pins_unindexed))
         recs = self._p1.slot_records
         missing = [s for s in self._selected if s not in recs]
         if missing:
@@ -307,7 +315,7 @@ class HybridReplayRunner:
         slots = [s for s in self._selected if s in recs]
         for s in slots:
             results.replay_overrides[s] = build_overrides(
-                recs[s]["loading"], recs[s]["hom"], results.pin_by_index)
+                recs[s]["loading"], recs[s]["hom"], results.pin_overrides)
         if self.replay_parallel:
             self._replay_parallel(slots, results)
         else:
@@ -346,7 +354,7 @@ class HybridReplayRunner:
         static), restore the exact prior attribute state in a finally
         block (instance-dict level, so an attribute that was a class
         default returns to being a class default)."""
-        from linac_gen.cli.common import apply_element_override
+        from linac_gen.cli.common import apply_element_override, selected_element
         from linac_gen.core.simulation import Simulation
         from linac_gen.distributions.factory import create_beam
 
@@ -354,7 +362,7 @@ class HybridReplayRunner:
         saved = []
         for sel_str, _val in overrides:
             target, attr = sel_str.rsplit(".", 1)
-            el = lat.elements[int(target[1:]) - 1]
+            el = selected_element(lat, target)
             saved.append((el, attr, el.__dict__.get(attr, _MISSING)))
         try:
             for sel_str, val in overrides:

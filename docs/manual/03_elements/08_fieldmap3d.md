@@ -37,6 +37,14 @@ table by trilinear interpolation (`interp_kind`, also a class
 attribute: `"linear"` or `"cubic"`).  ~3-5× slower per step than
 the 2-D cylindrical case, but exact for non-axisymmetric fields.
 
+In a map with a static magnetic channel (a solenoid map) both
+integrators turn (x′, y′) through the slice's B_z angle as an exact
+rotation (the Cayley/Boris form described on the
+[FieldMap](07_fieldmap.md) page) instead of the explicit first-order
+kick; KD rotates and then adds the E and B_⊥ kicks, DKD applies half
+of those kicks, the rotation and the other half, so it stays second
+order.  RF maps keep the explicit kick, bit for bit.
+
 ### When to prefer FieldMap3D
 
 * Cavity has a **fundamental power coupler** that breaks
@@ -101,13 +109,13 @@ linac_gen.elements.field_map_3d.FieldMap3D(
 | `length` | (required) | mm | physical length |
 | `field_data` | (required) | — | `FieldMapData` with 3-D Cartesian channels (geom digit 7) |
 | `scale` | 1.0 | — | global field amplitude multiplier |
-| `phase` | 0.0 | deg | RF phase φ_s |
+| `phase` | 0.0 | deg | RF phase, read as `p_flag` says |
 | `frequency` | 0.0 | MHz | RF frequency |
 | `aperture` | 0.0 | mm | round-aperture radius |
 | `n_steps` | 100 | — | substeps |
 | `ke`, `kb` | 1.0 | — | E / B amplitude scales |
 | `ki` | 0.0 | — | SC compensation intensity (needs `.scc` + active SC solver) |
-| `p_flag` | 0 | int | 1 = SET_SYNC_PHASE iterative phase calibration |
+| `p_flag` | 0 | int | [what `phase` means](07_fieldmap.md#what-the-phase-means): 0 on the line's clock, 1 synchronous, 2 at the map's entrance |
 | `dx..yaw_deg` | 0.0 | mm/deg | misalignment (Misalignment mixin) |
 | `voltage_rel`, `phase_offset`, `frequency_offset` | 0.0 | —/deg/MHz | LLRF error knobs (FieldError mixin) |
 | `ka` | 1 | int | TraceWin aperture flag — retained for round-trip, ignored by the 3-D tracker |

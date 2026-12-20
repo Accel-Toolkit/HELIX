@@ -38,6 +38,9 @@ from linac_gen.io.tracewin_syntax import SCHEMA, parse_positionals
 # any FREQ card.
 _DEFAULT_FREQ_MHZ = 352.21
 
+# Cavity cards HELIX does not build, of those TraceWin applies SET_SYNC_PHASE to.
+_UNSUPPORTED_CAVITIES = frozenset({"CAVSIN"})
+
 # Every card keyword the dispatch below matches literally.  Used to tell
 # a card from a LABEL whose name contains spaces (``SOL 1 : SOLENOID``,
 # ``HWR CM:`` — the TraceWin manual's own label example has a space):
@@ -245,6 +248,9 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
     # z0 + L of cluster children whose map is missing but carries no
     # field (kb = ke = 0): they keep the cluster span, nothing else.
     open_cluster_null: list = []
+    # P of the cluster's first FIELD_MAP card, a static map's too: TraceWin
+    # takes it for every map of the cluster (2.28, 2026-12-20)
+    open_cluster_p: list = []
     # aperture of a field-free child at position 0 (TraceWin's aperture
     # carrier) — handed to the container when no real child sits there
     null_pos0_aperture: list = []
@@ -311,7 +317,9 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
     def _flush_cluster(line_num) -> None:
         null_span = max(open_cluster_null, default=None)
         open_cluster_null.clear()
+        open_cluster_p.clear()
         span = max((z0 + c.length for z0, c in open_cluster), default=0.0)
+        was_open = bool(open_cluster)
         curved = _flush_cluster_children(line_num)
         null_pos0_aperture.clear()
         if not curved and null_span is not None and null_span > span + 1e-9:
@@ -320,6 +328,12 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
             # deck, so the remainder follows as a drift and every
             # downstream element keeps its position.
             lattice.add(Drift(next_name("DRIFT"), length=null_span - span))
+        if was_open and pending_sync:
+            # a SET_SYNC_PHASE behind the last map is for the next card: it
+            # stands behind the cluster, not with the commands before it
+            cards = {id(c) for c in pending_sync}
+            lattice.elements[:] = [e for e in lattice.elements if id(e) not in cards]
+            lattice.elements.extend(pending_sync)
 
     def _flush_cluster_children(line_num) -> bool:
         """Build the open cluster; True when it is a curved one (its length
@@ -348,6 +362,14 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
         open_cluster_place.clear()
         labels = list(open_cluster_labels)
         open_cluster_labels.clear()
+        from linac_gen.elements.field_map import P_SYNC, has_rf_channel
+        sync = [c.name for _z0, c in children if c.p_flag == P_SYNC and has_rf_channel(c.field_data.channels)]
+        if len(sync) > 1:
+            _downgrade(
+                f"Line {line_num}: SET_SYNC_PHASE on {len(sync)} cavities of one SUPERPOSE_MAP group "
+                f"({', '.join(sync)}).  It sets the phase of the group's whole RF field, which can only "
+                f"be one of them: HELIX sets them one after the other, and that of {sync[-1]} holds.  "
+                "TraceWin 2.28 gives no result for such a group (stopped after 150 s).")
         span = max(z0 + c.length for z0, c in children)
         # a curved cluster's diagnostics sit along the reference's path, known
         # once it is traced (the element checks them then)
@@ -406,7 +428,7 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
             from linac_gen.elements.superposed_field_map import (
                 SuperposedFieldMap,
             )
-            cont = SuperposedFieldMap(next_name("SUPERP"), children,
+            cont = SuperposedFieldMap(next_name("SUPERP"), children, clock_at_start=True,
                                       interior_markers=interior)
             lattice.add(cont)
             _register_cav(cont)
@@ -425,7 +447,7 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
             SuperposedFieldMap,
         )
         try:
-            cont = SuperposedFieldMap(next_name("SUPERP"), children,
+            cont = SuperposedFieldMap(next_name("SUPERP"), children, clock_at_start=True,
                                       interior_markers=interior)
         except ValueError as exc:
             # e.g. mixed RF frequencies (unsupported v1).  Permissive
@@ -465,10 +487,10 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
 
         Returns the element, or ``None`` when the card is dropped
         (missing/rejected field file — warnings/strict-raise exactly as
-        the historical inline branch).  ``in_cluster`` children leave a
-        pending SET_SYNC_PHASE flag for the first ELECTRIC child
-        (static solenoids inside a cluster don't consume it)."""
-        nonlocal freq, pending_sync_phase
+        the historical inline branch).  Every card takes a pending
+        SET_SYNC_PHASE, as in TraceWin, one whose map is static or missing
+        too."""
+        nonlocal freq
         if freq is None:
             freq = _DEFAULT_FREQ_MHZ
 
@@ -504,11 +526,26 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                     "reconstruction)."
                 )
 
+        # in a cluster the P of its first card holds for every map
+        p_card = int(open_cluster_p[0] if in_cluster else kw["p_flag"])
+        if p_card not in (0, 1) and not pending_sync:
+            from linac_gen.io.tracewin_geom import decode_geom as _dg
+            _code = _dg(int(float(kw["geom"])))
+            if _code.rf_E or _code.rf_B:
+                _downgrade(
+                    f"Line {line_num}: FIELD_MAP P = {p_card} is not in "
+                    "TraceWin's manual (0 = the phase at the map's entrance, "
+                    "1 = absolute), and TraceWin 2.28 works at another phase than "
+                    "with either — read as 0.")
+
         try:
             from linac_gen.io.tracewin_fieldmap_reader import (
                 read_tracewin_fieldmap,
             )
             from linac_gen.io.tracewin_geom import decode_geom
+            from linac_gen.elements.field_map import (
+                P_CLOCK, P_SYNC, has_rf_channel, p_flag_of_card,
+            )
             from linac_gen.elements.field_map_factory import (
                 make_field_map_element,
             )
@@ -522,17 +559,6 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                 Ka=kw["ka"],
             )
             code = decode_geom(kw["geom"])
-            # SET_SYNC_PHASE before this card ⇒ force absolute phase
-            # interpretation (θᵢ locked to the synchronous particle).
-            # Consumes the flag — except for static-only children inside
-            # a cluster, where it stays pending for the first ELECTRIC
-            # child (the sync scan is meaningless on a solenoid map).
-            p_flag = kw["p_flag"]
-            if pending_sync_phase:
-                has_e = any(ch.is_electric for ch in fdata.channels)
-                if (not in_cluster) or has_e:
-                    p_flag = 1
-                    pending_sync_phase = False
             # Default n_steps: match the field map's own z-grid so RK4
             # lands on every grid point (ds = Δz of the map, no
             # interpolation between integration nodes).
@@ -544,6 +570,28 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
             default_steps = max(grid_n - 1, 50)  # floor so tiny maps
                                                  # still get enough steps
             fmname = next_name("FMAP")
+            # θᵢ is the RF phase as the beam enters the map (P = 0), or is
+            # added to the line's clock (P = 1); SET_SYNC_PHASE before the
+            # card ⇒ θᵢ is the synchronous phase, whatever P.
+            p_flag = kw["p_flag"]
+            if has_rf_channel(fdata.channels):
+                p_flag = P_SYNC if _own_sync(fmname, line_num) else p_flag_of_card(p_card)
+                if p_flag == P_CLOCK:
+                    _note_absolute_phase(line_num, "FIELD_MAP")
+                if p_flag != P_SYNC and p_flag != p_flag_of_card(kw["p_flag"]) and "group" not in absolute_notice:
+                    absolute_notice.add("group")
+                    metadata["warnings"].append(
+                        f"Line {line_num}: FIELD_MAP P = {int(kw['p_flag'])} is not used: in a SUPERPOSE_MAP "
+                        f"group the P of the first card (here {p_card}) holds for every map, as in TraceWin.")
+            elif in_cluster:
+                if open_cluster:
+                    # the lattice lists a cluster's cards before the cluster,
+                    # where this one would be the first map's
+                    spent_sync.extend(pending_sync)
+                _take_sync(f"{fmname}, a map with no RF field")
+            elif pending_sync:
+                p_flag = P_SYNC
+                pending_sync.clear()
             return make_field_map_element(
                 name=fmname,
                 code=code,
@@ -571,12 +619,13 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                     and float(kw["ki"]) == 0.0 and float(kw["ka"]) == 0.0):
                 # kb = ke = 0 and no current / aperture map (ki = ka = 0):
                 # the card carries nothing but its length (an unpowered
-                # corrector placeholder) — keep that.  A plain card still
-                # consumes a pending SET_SYNC_PHASE, as a real map would.
-                if not in_cluster:
-                    pending_sync_phase = False
+                # corrector placeholder) — keep that.
+                spent_sync.extend(pending_sync)
+                _take_sync(f"the unpowered map {os.path.basename(raw_name)}")
                 null_map_files.add(os.path.basename(raw_name))
                 return _NullFieldMap(kw["length"], kw["aperture"], raw_name)
+            spent_sync.extend(pending_sync)
+            _take_sync(f"the missing map {os.path.basename(raw_name)}")
             metadata["warnings"].append(
                 msg + " — ELEMENT DROPPED from the lattice; downstream "
                 "energy and optics will be wrong."
@@ -586,6 +635,8 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
             msg = f"Line {line_num}: FIELD_MAP rejected: {exc}"
             if strict:
                 raise ValueError(msg) from exc
+            spent_sync.extend(pending_sync)
+            _take_sync(f"the rejected map {os.path.basename(raw_name)}")
             metadata["warnings"].append(
                 msg + " — ELEMENT DROPPED from the lattice."
             )
@@ -597,11 +648,49 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
     # Stateful field map path (set by FIELD_MAP_PATH card)
     field_map_path: str | None = None
 
-    # SET_SYNC_PHASE applies to the **next** FIELD_MAP: its θᵢ is then
-    # interpreted as the synchronous phase (locked to the reference
-    # particle, i.e. p_flag=1 absolute) instead of a relative offset.
-    # Cleared after it's consumed by the following FIELD_MAP.
-    pending_sync_phase: bool = False
+    # SET_SYNC_PHASE applies to the **next** card of a cavity or a field map,
+    # as in TraceWin: the θᵢ of a FIELD_MAP is then the synchronous phase
+    # (``p_flag`` P_SYNC) instead of the RF phase at the map's entrance.
+    # The cards nothing has taken yet; cleared by the card that does.
+    pending_sync: list = []
+    # Who took one without an effect (a GAP, a map with no RF field); HELIX
+    # gave it to the next cavity until 1.24.1, and says so where that shows.
+    took_sync: list = []
+    # Cards taken for nothing by a map that is not in the lattice, or not the
+    # first of its cluster: they leave the lattice, or a saved deck would give
+    # them to another cavity.
+    spent_sync: list = []
+
+    def _take_sync(by: str) -> None:
+        if pending_sync:
+            pending_sync.clear()
+            took_sync[:] = [by]
+
+    def _own_sync(name: str, line_num) -> bool:
+        """Whether the cavity ``name`` has a SET_SYNC_PHASE, which it takes."""
+        own = bool(pending_sync)
+        pending_sync.clear()
+        if took_sync and not own:
+            metadata["warnings"].append(
+                f"Line {line_num}: {name} is not set to its synchronous phase: the "
+                f"SET_SYNC_PHASE before it goes to {took_sync[0]}, as in TraceWin.  HELIX "
+                "passed it on to this cavity until 1.24.1: put the card right before the "
+                "cavity's own for that.")
+        took_sync.clear()
+        return own
+
+    # An RF map or a GAP with P = 1 (no SET_SYNC_PHASE): said once per deck each.
+    absolute_notice: set = set()
+
+    def _note_absolute_phase(line_num, card: str) -> None:
+        if card not in absolute_notice:
+            absolute_notice.add(card)
+            other = ("put SET_SYNC_PHASE before the card" if card == "FIELD_MAP"
+                     else "set P = 0")
+            metadata["warnings"].append(
+                f"Line {line_num}: {card} P = 1 is an absolute phase, counted from the "
+                "start of the line as in TraceWin.  HELIX read it as the synchronous phase "
+                f"until 1.24.1: {other} for that.")
 
     # Per-type naming counters
     counters = {}
@@ -860,7 +949,7 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                 # WITH a warning (mixed-frequency clusters are
                 # unsupported); everything else closes silently.
                 if (open_cluster or pending_superpose or open_cluster_null
-                        or pending_exit):
+                        or open_cluster_p or pending_exit):
                     transparent = (
                         keyword in ("SUPERPOSE_MAP", "TITLE",
                                     "PARTRAN_STEP", "FIELD_MAP_PATH")
@@ -1010,35 +1099,26 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                             f"Line {line_num}: GAP before FREQ, using {_DEFAULT_FREQ_MHZ} MHz"
                         )
                         freq = _DEFAULT_FREQ_MHZ
-                    # p_flag is stored on RFGap for round-trip but the thin
-                    # gap's apply_kick never reads it — only FieldMap/
-                    # FieldMap3D implement absolute/sync-phase modes.
-                    if int(kw["p_flag"]) != 0:
+                    # The gain takes |q|, as TraceWin does (abs_charge).
+                    # P = 1: the gap fires at the line's clock minus θs.
+                    if int(kw["p_flag"]) == 1:
+                        _note_absolute_phase(line_num, "GAP")
+                    elif int(kw["p_flag"]) != 0:
                         # Physics downgrade -> _downgrade so strict mode
                         # RAISES (was a bare warnings-append that strict
                         # silently accepted; 2026-07-25 review, claim 5).
                         _downgrade(
                             f"Line {line_num}: GAP p_flag={int(kw['p_flag'])} "
-                            "(absolute/sync-phase mode) is not implemented "
-                            "on the thin GAP — the phase is treated as a "
-                            "relative offset.  Use a FIELD_MAP for absolute-"
-                            "phase cavities."
-                        )
-                    # SET_SYNC_PHASE binds to the NEXT FIELD_MAP only; if
-                    # one is pending when a GAP appears, TraceWin would
-                    # have applied it to this GAP but HELIX will instead
-                    # apply it to a later FIELD_MAP — tell the deck author.
-                    if pending_sync_phase:
-                        metadata["warnings"].append(
-                            f"Line {line_num}: SET_SYNC_PHASE is pending but "
-                            "the next cavity is a thin GAP — HELIX applies "
-                            "SET_SYNC_PHASE only to the next FIELD_MAP, so "
-                            "this GAP keeps its relative phase and the "
-                            "sync-phase flag will bind to a LATER field map."
+                            "is not implemented — the phase is read as the "
+                            "synchronous phase, as with P = 0.  In TraceWin it "
+                            "also moves the clock for later cavities with P = 1."
                         )
                     # TraceWin voltage is in V; existing RFGap expects MV.
                     voltage_mv = kw["e0tl"] * 1e-6
                     gname = next_name("GAP")
+                    # a GAP takes a SET_SYNC_PHASE, and works at its
+                    # synchronous phase with or without one
+                    _take_sync(gname)
                     lattice.add(RFGap(
                         gname,
                         voltage=voltage_mv,
@@ -1047,6 +1127,7 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                         ttf=1.0,           # TraceWin embeds the TTF in E0TL
                         aperture=kw["aperture"],
                         p_flag=kw["p_flag"],
+                        abs_charge=True,
                     ))
                     error_state.on_element("CAV", gname)
 
@@ -1065,6 +1146,8 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                         z0 = pending_superpose.pop()
                         extra = (pending_superpose_extra.pop()
                                  if pending_superpose_extra else ())
+                        if not open_cluster_p:
+                            open_cluster_p.append(int(kw["p_flag"]))
                         elem = _build_field_map_card(kw, line_num,
                                                      in_cluster=True)
                         if isinstance(elem, _NullFieldMap):
@@ -1268,6 +1351,12 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                     ctype   = int(float(params[6]))
                     Tc_mm   = float(params[7]) if len(params) > 7 else 0.0
                     dP_deg  = float(params[8]) if len(params) > 8 else 0.0
+                    if pending_sync:
+                        _downgrade(
+                            f"Line {line_num}: SET_SYNC_PHASE before an RFQ_CELL is not "
+                            "applied (in TraceWin the cell's phase is then the "
+                            "synchronous one)")
+                        _take_sync("an RFQ_CELL")
                     rfq = RfqCell(
                         next_name("RFQ"),
                         voltage_V=V_volts, r0_mm=r0_mm, A10=A10,
@@ -1328,16 +1417,14 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                     # SET_SYNC_PHASE binds to the NEXT cavity (mirror the
                     # FIELD_MAP path): consume the pending flag; θs then means
                     # the synchronous phase, not the absolute phase.
-                    nc_sync = pending_sync_phase
-                    if pending_sync_phase:
-                        pending_sync_phase = False
-                        if nc_p == 1:
-                            metadata["warnings"].append(
-                                f"Line {line_num}: NCELLS has P=1 (absolute) "
-                                "AND a pending SET_SYNC_PHASE — SET_SYNC_PHASE "
-                                "wins (theta_s treated as the synchronous phase)."
-                            )
                     nname = next_name("NCELLS")
+                    nc_sync = _own_sync(nname, line_num)
+                    if nc_sync and nc_p == 1:
+                        metadata["warnings"].append(
+                            f"Line {line_num}: NCELLS has P=1 (absolute) "
+                            "AND a pending SET_SYNC_PHASE — SET_SYNC_PHASE "
+                            "wins (theta_s treated as the synchronous phase)."
+                        )
                     lattice.add(NCells(
                         nname, mode=nc_mode, n_cells=nc_n, beta_g=nc_bg,
                         eot_v_per_m=nc_eot, theta_s_deg=nc_th, aperture_mm=nc_R,
@@ -1415,7 +1502,7 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                     # are unaffected).  Disclosed in the keyword cheatsheet
                     # and the Adjust docstring instead.
                     if keyword == "SET_SYNC_PHASE":
-                        pending_sync_phase = True
+                        pending_sync.append(cmd)
 
                 elif keyword in ("LATTICE", "LATTICE_END"):
                     # TraceWin: ``LATTICE n_cells flag`` opens a periodic
@@ -1672,6 +1759,10 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                     if strict:
                         raise ValueError(msg)
                     metadata["warnings"].append(msg)
+                    if keyword in _UNSUPPORTED_CAVITIES:
+                        # its SET_SYNC_PHASE leaves the line with it
+                        spent_sync.extend(pending_sync)
+                        _take_sync(f"the unsupported {keyword}")
 
                 # ── Deck label ─────────────────────────────────────────
                 # ``Q01: QUAD …`` / ``D01T: THIN_STEERING …``: stamp the
@@ -1727,6 +1818,10 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
     # A cluster still open at END/EOF closes here (TraceWin: the deck
     # end is as good an "ordinary element" as any).
     _flush_cluster(line_num)
+
+    if spent_sync:
+        cards = {id(c) for c in spent_sync}
+        lattice.elements[:] = [e for e in lattice.elements if id(e) not in cards]
 
     if null_map_files:
         metadata["warnings"].append(

@@ -23,7 +23,11 @@ Conventions:
 * **Phase.** `θs` is the RF phase at the **first gap**.  `P=0` relative (θs is
   the synchronous phase at gap 1), `P=1` absolute (θs is referenced to the
   running RF clock — it grows down the linac to hold a constant effective
-  phase), `P=2` relative with the beam phase zeroed at the **first gap**
+  phase — and counts in degrees of the **input beam's** frequency: for a cavity
+  at another frequency it is multiplied by the ratio of the two, as in TraceWin
+  2.28, unless the beam's frequency does not fit the cavity's at all
+  ([RF gap](06_rfgap.md)); until 1.24.1 HELIX took it in the cavity's degrees), `P=2` relative with
+  the beam phase zeroed at the **first gap**
   (implemented identically to `P=0`; no example deck exercises `P=2`, so
   it is not validated against TraceWin).  A preceding
   `SET_SYNC_PHASE` makes θs the synchronous phase (iterative calibration, as
@@ -36,7 +40,8 @@ Conventions:
 * **Geometric β.** `βg > 0`: all cells share a length set by βg (the common
   case).  `βg = 0`: cell length follows the running beam velocity, resolved
   lazily when the beam arrives.  `βg < 0`: seeded at `|βg|` and ramped
-  cell-to-cell.
+  cell-to-cell.  In multi-bunch runs and in the frozen-phase runs of a
+  reliability campaign the cells stay as the design run sized them.
 
 ## Modelling notes
 

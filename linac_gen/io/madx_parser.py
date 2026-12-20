@@ -2191,6 +2191,7 @@ def parse_madx(filepath: str) -> tuple[Lattice, dict]:
         _finish_rf_and_k2(lattice, reference, rf_built, k2_bends, freq_placeholder, warnings,
                           ref_cav_attrs)
         _convert_raw_matrices(lattice, reference, warnings)
+        lattice.reference_charge = int(reference.species.charge)
         return lattice, {"title": title or line_name, "warnings": warnings,
                          "reference": reference, "reference_declared": reference_declared}
 
@@ -2365,6 +2366,7 @@ def parse_madx(filepath: str) -> tuple[Lattice, dict]:
     _finish_rf_and_k2(lattice, reference, rf_built, k2_bends, freq_placeholder, warnings,
                       ref_cav_attrs)
     _convert_raw_matrices(lattice, reference, warnings)
+    lattice.reference_charge = int(reference.species.charge)
 
     metadata = {
         "title": title or seq_name,
@@ -2465,9 +2467,9 @@ def _finish_rf_and_k2(lattice, reference, rf_built, k2_bends, freq_placeholder, 
         # the beam line that has a frequency (HARMON, deferred or inherited FREQ)
         f_line = next((g.frequency for g, _h, _f in rf_built if g.frequency > 0), None)
         if f_line is not None:
-            reference.frequency = f_line
+            reference.frequency = reference.f_beam = f_line
     elif first_f is not None and harmon_ref is not None:
-        reference.frequency = harmon_ref
+        reference.frequency = reference.f_beam = harmon_ref
     def _names(gaps):
         return f"{', '.join(gaps[:4])}{' …' if len(gaps) > 4 else ''}"
 

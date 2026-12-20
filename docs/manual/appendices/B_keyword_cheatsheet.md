@@ -23,8 +23,8 @@ mapped to its HELIX class.
 | `SOLENOID L B aper` | Solenoid |
 | `BEND angle ρ [field_index aper hv]` | Dipole |
 | `EDGE pole_rotation ρ gap k1 k2 [aper hv]` | Edge |
-| `GAP V φ_s aper [p_flag]` | RFGap |
-| `FIELD_MAP geom L θᵢ R kb ke Ki Ka FileName [p_flag]` | FieldMap / FieldMap3D |
+| `GAP V φ_s aper [P]` | RFGap (gains \|q\|·V·cos φ_s; P = 1: absolute) |
+| `FIELD_MAP geom L θᵢ R kb ke Ki Ka FileName [P]` | FieldMap / FieldMap3D (θᵢ at the map's entrance; P = 1: absolute) |
 | `SUPERPOSE_MAP Z0 [X0 Y0 θz θx θy]` before each `FIELD_MAP` of a cluster | [SuperposedFieldMap](../03_elements/19_superposedfieldmap.md) — overlapping maps summed per slice; X/Y/θ ignored (as TraceWin does without `SUPERPOSE_MAP_OUT`) |
 | `SUPERPOSE_MAP_OUT Z X Y θz θx θy` before a cluster | [curved cluster](../03_elements/19_superposedfieldmap.md#curved-clusters-superpose_map_out) — the maps bend the reference (static magnetic 3-D maps); exit point and direction; every `SUPERPOSE_MAP` operand places its map |
 | `SHIFT_IN_FIELD_MAP dz` before diagnostics | interior diagnostic dz mm inside the next map/cluster (recorder row at s_entry + dz) |
@@ -67,7 +67,7 @@ coupled semantics are not simulated.
 
 | TraceWin (with slots) | Effect |
 |---|---|
-| `SET_SYNC_PHASE` | (no args) next `FIELD_MAP`'s θᵢ read as synchronous phase |
+| `SET_SYNC_PHASE` | (no args) phase of the very next `FIELD_MAP` / `NCELLS` read as synchronous phase (a `GAP` or static map before it takes the card) |
 | `SET_TWISS family αx βx αy βy αz βz kax kbx kay kby kaz kbz` | Twiss target (k-flags select constrained values; no emittance slots) |
 | `SET_POSITION k x xp y yp` | centroid-position constraint |
 | `SET_SIZE k x y φ/z k2` | beam-size constraint (4th slot: >0 = σ_φ deg, <0 = σ_z \|mm\|; k2 = centroid-inclusive transverse sizes, warn-skipped) |

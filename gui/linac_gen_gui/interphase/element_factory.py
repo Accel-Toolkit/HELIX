@@ -46,8 +46,9 @@ _FACTORIES: dict[str, Callable] = {
                                     aperture=20.0),
     "Dipole":      lambda: Dipole(name="BEND",   angle=15.0, rho=1000.0,
                                   e1=0.0, e2=0.0, aperture=20.0),
+    # as a GAP card of the deck it is saved in: the gain takes |q|
     "RFGap":       lambda: RFGap(name="GAP",     voltage=0.5, phase=-30.0,
-                                 frequency=162.5),
+                                 frequency=162.5, abs_charge=True),
     "Steerer":     lambda: Steerer(name="STR",   bx_l=0.0, by_l=0.0),
     "Sextupole":   lambda: Sextupole(name="SEXT", k2L=0.0, aperture=10.0),
     "Octupole":    lambda: Octupole(name="OCT",  k3L=0.0, aperture=10.0),
@@ -145,7 +146,7 @@ def make_field_map_from_file(type_name: str, filepath: str,
         base_name = os.path.splitext(os.path.basename(filepath))[0].upper() or "FMAP"
     if type_name == "FieldMap":
         from linac_gen.io.field_map_reader import read_field_map
-        from linac_gen.elements.field_map import FieldMap
+        from linac_gen.elements.field_map import P_ENTRANCE, FieldMap
         data = read_field_map(filepath, fm_type=fm_type)
         if length_mm is None:
             try:
@@ -154,11 +155,13 @@ def make_field_map_from_file(type_name: str, filepath: str,
                 length_mm = 100.0
         return FieldMap(name=base_name, length=length_mm, field_data=data,
                         ke=1.0, kb=1.0, scale=1.0,
-                        phase=0.0, frequency=0.0, n_steps=100)
+                        phase=0.0, frequency=0.0, n_steps=100,
+                        p_flag=P_ENTRANCE)
     if type_name == "FieldMap3D":
         # The 3-D reader takes a *prefix* (".../map" → expects
         # ".../map.bdx", ".../map.bdy", etc.).  Strip a known suffix.
         from linac_gen.io.field_map_reader import read_3d_cart_EB
+        from linac_gen.elements.field_map import P_ENTRANCE
         from linac_gen.elements.field_map_3d import FieldMap3D
         prefix = filepath
         for ext in (".bdx", ".bdy", ".bdz", ".edx", ".edy", ".edz",
@@ -173,7 +176,8 @@ def make_field_map_from_file(type_name: str, filepath: str,
                 length_mm = 100.0
         return FieldMap3D(name=base_name, length=length_mm, field_data=data,
                           ke=1.0, kb=1.0, scale=1.0,
-                          phase=0.0, frequency=0.0, n_steps=100)
+                          phase=0.0, frequency=0.0, n_steps=100,
+                          p_flag=P_ENTRANCE)
     raise ValueError(f"unsupported field-map type: {type_name!r}")
 
 

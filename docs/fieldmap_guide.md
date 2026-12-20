@@ -3,7 +3,7 @@
 Linac_Gen implements the full TraceWin FIELD_MAP spec — `geom` 5-digit
 encoding, every channel (static/RF × electric/magnetic), file-naming
 conventions, `FIELD_MAP_PATH` directive, Ka aperture flag, Ki SC
-compensation, and p_flag absolute/relative phase.  This guide summarises
+compensation, and the meaning of the RF phase.  This guide summarises
 what works today and how to use it.
 
 > **Spec reference:** every semantics claim in this guide is taken from
@@ -16,7 +16,7 @@ what works today and how to use it.
 ## The FIELD_MAP card
 
 ```
-FIELD_MAP  geom  L  θᵢ  R  kb  ke  Ki  Ka  FileName  [p_flag]
+FIELD_MAP  geom  L  θᵢ  R  kb  ke  Ki  Ka  FileName  [P]
 ```
 
 | Position | Symbol | Type | Default | Description |
@@ -30,7 +30,7 @@ FIELD_MAP  geom  L  θᵢ  R  kb  ke  Ki  Ka  FileName  [p_flag]
 | 7 | `Ki` | float | 0.0 | Space-charge compensation scale |
 | 8 | `Ka` | int | 1 | Aperture flag (0/1/2) |
 | 9 | `FileName` | str | required | File prefix (no extension; see below) |
-| 10 | `p_flag` | int | 0 | Phase reference: 0 = relative, 1 = absolute |
+| 10 | `P` | int | 0 | What the phase means: 0 = at the map's entrance, 1 = absolute (see below) |
 
 The physical field amplitude at a given channel is
 `stored_value × k / Norm`, where `k = ke` for electric channels and
@@ -182,23 +182,23 @@ all subsequent `FIELD_MAP` cards until the end of the file.
 
 ---
 
-## p_flag — absolute vs relative RF phase
+## P — what the RF phase means
 
-The optional last parameter on the `FIELD_MAP` card (also on `GAP`):
+The optional last parameter on the `FIELD_MAP` card, as TraceWin reads it:
 
-| `p_flag` | Meaning |
-|---|---|
-| `0` (default) | **Relative phase** — `φ_sync = θᵢ + φ_ref`, where `φ_ref` is the running reference-particle phase accumulated through the lattice |
-| `1` | **Absolute phase** — `φ_sync = θᵢ` exactly, ignoring the reference-particle phase |
-| `2`, `3` | TraceWin extension variants — parsed and stored; same behaviour as `1` in Linac_Gen currently |
+| Card | `θᵢ` is | `p_flag` of the element |
+|---|---|---|
+| `P = 0` (default) | the RF phase as the reference enters the map, whatever its arrival | 2 (`P_ENTRANCE`) |
+| `P = 1` | added to the clock that runs from the start of the line (absolute) | 0 (`P_CLOCK`) |
+| `SET_SYNC_PHASE` before the card | the synchronous phase; `P` is ignored | 1 (`P_SYNC`) |
 
-Implementation in `FieldMap._phi_sync_rad()`:
-
-```python
-if self.p_flag == 1:
-    return self.phase * (np.pi / 180.0)          # absolute
-return (self.phase + ref.phi_s) * (np.pi / 180.0)  # relative
-```
+`p_flag` has HELIX's own numbers; only the TraceWin reader and writer translate the
+card's `P`.  In a `SUPERPOSE_MAP` group the `P` of the first card holds for all its maps.
+On a `GAP` card, `P = 1` makes the gap fire at the clock minus its phase.
+The manual has the details, groups of maps included:
+[FieldMap](manual/03_elements/07_fieldmap.md#what-the-phase-means),
+[SuperposedFieldMap](manual/03_elements/19_superposedfieldmap.md),
+[RFGap](manual/03_elements/06_rfgap.md).
 
 ---
 
@@ -327,7 +327,7 @@ the stored values are used verbatim (no extra scale beyond `1/Norm`).
 | `tests/elements/test_field_map_2d_cyl.py` | 2-D cyl tracker picks up Er at r > 0 |
 | `tests/elements/test_field_map_3d.py` | 3-D tracker agrees with 2-D cyl on axis-symmetric field |
 | `tests/elements/test_field_map_3d_multichannel.py` | Multi-channel 3-D element tracking |
-| `tests/elements/test_field_map_p_flag.py` | Absolute vs relative phase (p_flag=0/1) |
+| `tests/elements/test_field_map_p_flag.py` | The phase on the clock and the synchronous phase (`p_flag` 0 and 1) |
 | `tests/elements/test_field_map_solenoid.py` | PXIE solenoid regression (geom=70) |
 
 ---

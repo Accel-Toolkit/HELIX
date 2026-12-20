@@ -36,12 +36,15 @@ Scope (v1, per the design round):
 """
 from __future__ import annotations
 
+import cmath
 import math
+import warnings
 
 import numpy as np
 
 from linac_gen.elements.base import FieldMapElement, angle_nearest, wrap_deg
-from linac_gen.elements.field_map import FieldMap, _C_LIGHT
+from linac_gen.elements.field_map import (P_CLOCK, P_ENTRANCE, FieldMap, _C_LIGHT,
+                                         bz_turn, has_static_b)
 from linac_gen.elements.field_map_3d import FieldMap3D
 from linac_gen.elements.mixins import FieldError, Misalignment
 from linac_gen.tracking.rk4 import numerical_jacobian_batched
@@ -85,11 +88,17 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
     hom_kick_x: float = 0.0
     hom_kick_y: float = 0.0
 
+    # A ``P_CLOCK`` map runs on the line's clock (False), or on that clock less the
+    # flight time from the group's start to the map's, at the speed the beam enters
+    # the group with (True): TraceWin's P = 1, for the groups its reader builds.
+    clock_at_start: bool = False
+
     def __init__(self, name: str,
                  children: list,
                  *, aperture: float | None = None,
                  n_steps: int | None = None,
                  interior_markers: list | None = None,
+                 clock_at_start: bool = False,
                  dx: float = 0.0, dy: float = 0.0, dz: float = 0.0,
                  tilt_deg: float = 0.0,
                  pitch_deg: float = 0.0, yaw_deg: float = 0.0,
@@ -145,6 +154,7 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
         self.ka = int(getattr(pos0, "ka", 1)) if pos0 is not None else 1
         self.ki = float(getattr(pos0, "ki", 0.0)) if pos0 is not None else 0.0
         self.p_flag = 0          # container-level; children keep theirs
+        self.clock_at_start = bool(clock_at_start)
         self.interior_markers = [(float(dz_mm), m)
                                  for dz_mm, m in (interior_markers or [])]
 
@@ -188,6 +198,14 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
     # ------------------------------------------------------------------ #
     #  Shared-walk helpers
     # ------------------------------------------------------------------ #
+    @property
+    def _static_b(self) -> bool:
+        """True when a child map has a static magnetic channel (a solenoid
+        or corrector): the cluster's B_z turn is then an exact rotation
+        (field_map.bz_turn); RF-only clusters keep the explicit kick."""
+        return any(has_static_b(child.field_data.channels)
+                   for _z0, child in self.children)
+
     def _active(self, z_mid: float):
         """Children whose window [z0, z0+L) covers *z_mid* (container-
         local mm), yielding (z0, child, z_file)."""
@@ -198,8 +216,13 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
     def _child_phase_rad(self, child, ref, phi_s_mid: float) -> float:
         """Synchronous phase of *child* at the shared-slice midpoint,
         including the container-level ERROR_CAV phase offset."""
-        return (child._phi_sync_rad(ref, phi_s_mid)
-                + self.phase_offset * math.pi / 180.0)
+        phi = (child._phi_sync_rad(ref, phi_s_mid)
+               + self.phase_offset * math.pi / 180.0)
+        if self.clock_at_start and child.p_flag == P_CLOCK:
+            # (the flight of the design run, where the cavity is held)
+            held = child.sync_clock_pin
+            phi -= (child._flight_deg if held is None else held) * math.pi / 180.0
+        return phi
 
     def _child_amp(self) -> float:
         """Container-level ERROR_CAV amplitude factor applied on top of
@@ -210,6 +233,24 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
         eff = self.effective_frequency
         if eff > 0 and eff != ref.frequency and self._has_electric_channel():
             ref.switch_clock(self._rf_frequency if self._rf_frequency > 0 else eff, eff)
+
+    def _enter_children(self, ref) -> None:
+        """Give the children whose window begins at (or before) the entrance
+        the clock they are entered at; later windows are snapshotted at
+        crossing.  A ``P_ENTRANCE`` child has its phase at its own start, and
+        the clock there is, as in TraceWin, the one at the cluster's entrance
+        plus the flight to it at the speed the beam enters the cluster with."""
+        for z0, child in self.children:
+            child._flight_deg = self._lead_deg(z0, ref)
+            if child.p_flag == P_ENTRANCE:
+                child._mark_entrance(ref, ref.phi_s + child._flight_deg)
+            elif z0 <= 0.0:
+                child._mark_entrance(ref)
+
+    @staticmethod
+    def _lead_deg(z0: float, ref) -> float:
+        """What the clock gains over ``z0`` (mm) at the speed ``ref`` has (deg)."""
+        return 360.0 * z0 / (ref.beta * ref.wavelength) if ref.wavelength > 0 else 0.0
 
     def _entrance_ops(self, ref, beam=None) -> None:
         """Cluster-entrance bookkeeping (mirrors FieldMap.track_rk4
@@ -223,11 +264,7 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
         self._propagate_frequency_to_ref(ref)
         self._phi_s_at_entrance = ref.phi_s
         self._ref_entry = ref.copy()
-        # Children whose window begins at (or before) the entrance see
-        # the entrance clock; later windows are snapshotted at crossing.
-        for z0, child in self.children:
-            if z0 <= 0.0:
-                child._phi_s_at_entrance = ref.phi_s
+        self._enter_children(ref)
         # SET_SYNC_PHASE children: container-aware calibration in card
         # order (each sees earlier calibrations through the probe walk).
         for _z0, child in self.children:
@@ -243,14 +280,14 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
         child's own entry (first-order in the slice — exact at fixed β)."""
         for z0, child in self.children:
             entry = max(z0, 0.0)
-            if z_prev < entry <= z_cur:
+            if z_prev < entry <= z_cur and child.p_flag != P_ENTRANCE:
                 if ref.wavelength > 0:
-                    child._phi_s_at_entrance = (
-                        ref.phi_s
+                    child._mark_entrance(
+                        ref, ref.phi_s
                         + 360.0 * (entry - z_prev)
                         / (ref.beta * ref.wavelength))
                 else:
-                    child._phi_s_at_entrance = ref.phi_s
+                    child._mark_entrance(ref)
 
     def _onaxis_dW(self, ref, z_mid: float, phi_s_mid: float,
                    ds_m: float) -> float:
@@ -416,19 +453,30 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
             factor_E = ds_m / (gamma * beta * beta * mass_MeV)
             factor_B = ds_m * _C_LIGHT / (gamma * beta * mass_MeV)
 
-            xp_rad = beam.particles[alive, 1] * 1e-3
-            yp_rad = beam.particles[alive, 3] * 1e-3
+            if self._static_b:
+                # Static magnetic cluster: the B_z turn as an exact rotation
+                # of the post-damping angles, then the E and B_perp kicks.
+                c, s = bz_turn(charge_num * (factor_B * Bz_tot))
+                ax = charge_num * (factor_E * Ex_tot - factor_B * By_tot)
+                ay = charge_num * (factor_E * Ey_tot + factor_B * Bx_tot)
+                xp = beam.particles[alive, 1]
+                yp = beam.particles[alive, 3]
+                beam.particles[alive, 1] = (c * xp + s * yp) + ax * 1e3
+                beam.particles[alive, 3] = (-s * xp + c * yp) + ay * 1e3
+            else:
+                xp_rad = beam.particles[alive, 1] * 1e-3
+                yp_rad = beam.particles[alive, 3] * 1e-3
 
-            dxp_rad = charge_num * (
-                factor_E * Ex_tot
-                + factor_B * (yp_rad * Bz_tot - By_tot)
-            )
-            dyp_rad = charge_num * (
-                factor_E * Ey_tot
-                + factor_B * (Bx_tot - xp_rad * Bz_tot)
-            )
-            beam.particles[alive, 1] += dxp_rad * 1e3
-            beam.particles[alive, 3] += dyp_rad * 1e3
+                dxp_rad = charge_num * (
+                    factor_E * Ex_tot
+                    + factor_B * (yp_rad * Bz_tot - By_tot)
+                )
+                dyp_rad = charge_num * (
+                    factor_E * Ey_tot
+                    + factor_B * (Bx_tot - xp_rad * Bz_tot)
+                )
+                beam.particles[alive, 1] += dxp_rad * 1e3
+                beam.particles[alive, 3] += dyp_rad * 1e3
 
         beam.particles[alive, 0] += beam.particles[alive, 1] * ds_m
         beam.particles[alive, 2] += beam.particles[alive, 3] * ds_m
@@ -444,9 +492,7 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
         self._propagate_frequency_to_ref(ref)
         self._phi_s_at_entrance = ref.phi_s
         self._ref_entry = ref.copy()
-        for z0, child in self.children:
-            if z0 <= 0.0:
-                child._phi_s_at_entrance = ref.phi_s
+        self._enter_children(ref)
         for _z0, child in self.children:
             if (child.p_flag == 1
                     and getattr(child, "_sync_offset_deg", None) is None
@@ -467,9 +513,7 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
             self._propagate_frequency_to_ref(ref)
             self._phi_s_at_entrance = ref.phi_s
             self._ref_entry = ref.copy()
-            for z0, child in self.children:
-                if z0 <= 0.0:
-                    child._phi_s_at_entrance = ref.phi_s
+            self._enter_children(ref)
             for _z0, child in self.children:
                 if (child.p_flag == 1
                         and getattr(child, "_sync_offset_deg", None) is None
@@ -505,15 +549,21 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
     def _probe_cluster_voltage_integral(self, target, ref_entry,
                                         phi_input_deg: float):
         """(Re_V, Im_V) of the TARGET child's own E-channels while β
-        evolves under the SUMMED fields of the whole cluster.
+        evolves under the SUMMED fields of the whole cluster, and the
+        complex voltage of the other RF maps.
 
         The phase reference for the voltage integral is the target's
         window entry (mirrors the frame-matching rule documented on
         NCells._probe_voltage_integral); other children run at their
         operating phases (earlier calibrations already applied, card
-        order)."""
+        order) but for an ERROR_CAV phase error of the whole cluster, which
+        comes on top of the calibrated one, as does a SET_BEAM_PHASE_ERROR
+        shift; their voltage is the one the beam sees, Σ q∫E e^{iφ}.  The
+        target's clock starts at 0; the others are given the line's."""
         rf = ref_entry.copy()
+        line_clock = ref_entry.phi_s
         rf.phi_s = 0.0
+        rf.rf_shift = 0.0
         n = max(self.n_steps, 1)
         ds = self.length / n
         ds_m = ds * 1e-3
@@ -526,14 +576,13 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
         target_entry = max(target_z0, 0.0)
         phi_at_target_entry = None
 
-        # Probe-local entrance snapshots (restored by the caller's
+        # Entrance snapshots on the line's clock (restored by the caller's
         # save/restore in _calibrate_child_sync_phase).
-        for z0, child in self.children:
-            if z0 <= 0.0:
-                child._phi_s_at_entrance = 0.0
+        self._enter_children(ref_entry)
 
         Re_V = 0.0
         Im_V = 0.0
+        others = 0j
         z = 0.0
         for _ in range(n):
             z_mid = z + ds / 2.0
@@ -549,7 +598,8 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
                     snap = rf.phi_s
                     if rf.wavelength > 0:
                         snap += 360.0 * (entry - z) / (rf.beta * rf.wavelength)
-                    child._phi_s_at_entrance = snap
+                    if child.p_flag != P_ENTRANCE:
+                        child._phi_s_at_entrance = snap + line_clock
                     if child is target:
                         phi_at_target_entry = snap
             if phi_at_target_entry is None and z >= target_entry:
@@ -593,22 +643,29 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
                             Im_V += (charge * Fz * scale
                                      * math.sin(local) * ds_m)
                     else:
-                        phi_rad = self._child_phase_rad(child, rf, phi_s_mid)
+                        phi_rad = (self._child_phase_rad(child, rf, phi_s_mid + line_clock)
+                                   - self.phase_offset * math.pi / 180.0)
                         phasor = (1.0 if ch_enum.is_static
                                   else math.cos(phi_rad))
                         dW += charge * Fz * scale * phasor * ds_m
+                        if not ch_enum.is_static:
+                            others += charge * Fz * scale * ds_m * cmath.exp(1j * phi_rad)
             rf.w_kin += dW
             rf.s += ds
             if rf.wavelength > 0:
                 rf.phi_s += 360.0 * ds / (rf.beta * rf.wavelength)
             z += ds
-        return Re_V, Im_V
+        return Re_V, Im_V, others
 
     def _calibrate_child_sync_phase(self, child, ref_entry,
                                     tol_deg: float = 0.005,
                                     max_iter: int = 30) -> None:
         """Fixed-point ψ scan (mirrors FieldMap._calibrate_sync_phase)
-        with the probe walking the WHOLE cluster."""
+        with the probe walking the WHOLE cluster.
+
+        The child's phase is the synchronous phase of the cluster's whole RF
+        field, as in TraceWin: with other cavities in the cluster, the child
+        is set so that their voltage and its own add up to it."""
         if child.p_flag != 1 or getattr(child, "_sync_offset_deg",
                                         None) is not None:
             return
@@ -622,17 +679,37 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
             psi = 0.0
             relax = 0.7
             for _ in range(max_iter):
-                re_v, im_v = self._probe_cluster_voltage_integral(
+                re_v, im_v, others = self._probe_cluster_voltage_integral(
                     child, ref_entry, theta_s - psi)
+                own = float(np.rad2deg(np.arctan2(im_v, re_v)))
+                if others:
+                    # what the others have across theta_s, the child takes away
+                    across = (others * cmath.exp(-1j * math.radians(theta_s))).imag
+                    reach = across / max(math.hypot(re_v, im_v), 1e-300)
+                    own += math.degrees(math.asin(min(max(reach, -1.0), 1.0)))
                 # angles: psi_new on the branch nearest psi (see
                 # FieldMap3D._calibrate_sync_phase — no averaging across +-180)
-                psi_new = angle_nearest(
-                    float(np.rad2deg(np.arctan2(im_v, re_v))), psi)
+                psi_new = angle_nearest(own, psi)
                 if abs(psi_new - psi) < tol_deg:
                     psi = psi_new
                     break
                 psi = (1.0 - relax) * psi + relax * psi_new
             child._sync_offset_deg = wrap_deg(float(psi))
+            if others:
+                re_v, im_v, others = self._probe_cluster_voltage_integral(child, ref_entry, theta_s - psi)
+                total = others + complex(re_v, im_v) * cmath.exp(1j * math.radians(theta_s - psi))
+                whole = math.degrees(cmath.phase(total))
+                left = abs(total) / max(abs(others) + math.hypot(re_v, im_v), 1e-300)
+                if abs(wrap_deg(whole - theta_s)) > 0.5:
+                    warnings.warn(
+                        f"'{self.name}': the synchronous phase {theta_s:g} deg of '{child.name}' is out of "
+                        "reach: the other cavities of the group have more voltage than it can make up for; "
+                        f"the field of the group comes out at {wrap_deg(whole):.1f} deg", stacklevel=2)
+                elif left < 0.05:
+                    warnings.warn(
+                        f"'{self.name}': the synchronous phase {theta_s:g} deg of '{child.name}' is only reached "
+                        f"where the cavities of the group cancel each other ({100 * left:.1f} % of their voltage "
+                        "is left); TraceWin ends at another phase there", stacklevel=2)
         finally:
             for _z, c in self.children:
                 c._phi_s_at_entrance = saved[id(c)]
@@ -886,16 +963,26 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
         if beta1 > 0 and gamma1 > 0:
             factor_E = ds_m / (gamma1 * beta1 * beta1 * mass_MeV)
             factor_B = ds_m * _C_LIGHT / (gamma1 * beta1 * mass_MeV)
-            a_coef = charge_num * factor_B * Bz_tot
-            Cx = 1e3 * charge_num * (factor_E * Ex_tot
-                                     - factor_B * By_tot)
-            Cy = 1e3 * charge_num * (factor_E * Ey_tot
-                                     + factor_B * Bx_tot)
-            u = beam.particles[alive, 1] - Cx
-            v = beam.particles[alive, 3] - Cy
-            det = 1.0 + a_coef * a_coef
-            xp_d = (u - a_coef * v) / det
-            yp_d = (v + a_coef * u) / det
+            if self._static_b:
+                # forward: x'+ = (c x'_d + s y'_d) + Ax: rotate back
+                c, s = bz_turn(charge_num * (factor_B * Bz_tot))
+                u = beam.particles[alive, 1] - (charge_num * (
+                    factor_E * Ex_tot - factor_B * By_tot)) * 1e3
+                v = beam.particles[alive, 3] - (charge_num * (
+                    factor_E * Ey_tot + factor_B * Bx_tot)) * 1e3
+                xp_d = c * u - s * v
+                yp_d = s * u + c * v
+            else:
+                a_coef = charge_num * factor_B * Bz_tot
+                Cx = 1e3 * charge_num * (factor_E * Ex_tot
+                                         - factor_B * By_tot)
+                Cy = 1e3 * charge_num * (factor_E * Ey_tot
+                                         + factor_B * Bx_tot)
+                u = beam.particles[alive, 1] - Cx
+                v = beam.particles[alive, 3] - Cy
+                det = 1.0 + a_coef * a_coef
+                xp_d = (u - a_coef * v) / det
+                yp_d = (v + a_coef * u) / det
         else:
             xp_d = beam.particles[alive, 1]
             yp_d = beam.particles[alive, 3]

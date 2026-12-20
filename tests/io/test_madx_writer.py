@@ -19,6 +19,7 @@ The real-MAD-X (cpymad) cross-checks live in tests/io/test_madx_oracle.py.
 from __future__ import annotations
 
 import copy
+import re
 from pathlib import Path
 
 import numpy as np
@@ -615,13 +616,38 @@ def test_negative_angle_edges_export_with_madx_sign_convention(tmp_path):
                                R[:4, :4], rtol=1e-9, atol=1e-12)
 
 
+@pytest.mark.parametrize("species", ["proton", "H-"])
+def test_an_absolute_gap_is_exported_at_the_phase_it_fires_at(tmp_path, species):
+    """A GAP card with P = 1: the RF clock there minus its phase, within one turn."""
+    from linac_gen.tracking.matrix_tracking import reference_at
+    (tmp_path / "a.dat").write_text("FREQ 162.5\nDRIFT 333 20\nGAP 60000 77 20 1\nDRIFT 120 20\nGAP 60000 10 20 1\nEND\n")
+    lat, ref = parse_tracewin(str(tmp_path / "a.dat"))[0], _ref(species, 10.0)
+    ref.frequency = 162.5
+    said = write_madx(lat, tmp_path / "a.madx", ref)
+    assert sum("absolute-phase gap" in w for w in said) == 2
+    text = (tmp_path / "a.madx").read_text(encoding="utf-8")
+    lags = [float(v) for v in re.findall(r"lag\s*=\s*([-+0-9.eE]+)", text)]
+    assert len(lags) == 2 and all(-0.25 <= v <= 0.75 for v in lags)
+    back, meta = parse_madx(str(tmp_path / "a.madx"))
+    want = reference_at(lat, ref, len(lat.elements)).w_kin
+    got = reference_at(back, meta["reference"], len(back.elements)).w_kin
+    assert got == pytest.approx(want, rel=1e-9) and abs(want - 10.0) > 1e-3
+
+
 def test_species_that_dies_in_the_deck_rf_still_exports(tmp_path):
-    """A proton DTL exported with an H⁻ reference: the cavities decelerate
-    H⁻ below zero energy.  The static conversions (k1/ks via the entrance
-    rigidity, geometry) are still written, with one warning naming the
-    element where the reference was lost — no bare math-domain error
-    (regression: found while packaging the exporter, 2026-09-03)."""
+    """A DTL whose gaps take the signed charge, exported with an H⁻
+    reference: the cavities decelerate H⁻ below zero energy.  The static
+    conversions (k1/ks via the entrance rigidity, geometry) are still
+    written, with one warning naming the element where the reference was
+    lost — no bare math-domain error (regression: found while packaging
+    the exporter, 2026-09-03).  The deck's own GAP cards take |q|, as in
+    TraceWin, and accelerate either charge."""
     lat = parse_tracewin("examples/dtl_section.dat")[0]
+    alive = write_madx(lat, tmp_path / "alive.madx", _ref("H-", 3.0))
+    assert not any("reference particle lost" in w for w in alive)
+    for e in lat.elements:
+        if type(e).__name__ == "RFGap":
+            e.abs_charge = False
     out = tmp_path / "dtl_hminus.madx"
     warnings = write_madx(lat, out, _ref("H-", 3.0))
     assert out.exists()

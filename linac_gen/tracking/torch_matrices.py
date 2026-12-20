@@ -57,6 +57,7 @@ class RefKinematics:
     # for the cavities a surrogate stands for (deg); the linear elements ignore them
     rf_shift: float = 0.0
     rf_rephase: float = 0.0
+    f_beam: float = 0.0         # MHz, the input beam's, for the same cavities
 
     @classmethod
     def from_reference(cls, ref) -> "RefKinematics":
@@ -69,6 +70,7 @@ class RefKinematics:
             wavelength=float(ref.wavelength),
             rf_shift=float(getattr(ref, "rf_shift", 0.0) or 0.0),
             rf_rephase=float(getattr(ref, "rf_rephase", 0.0) or 0.0),
+            f_beam=float(getattr(ref, "f_beam", 0.0) or 0.0),
         )
 
 

@@ -28,13 +28,16 @@ import warnings
 from linac_gen.io.portable_paths import best_relpath
 
 from linac_gen.elements.aperture import Aperture
+from linac_gen.elements.base import wrap_deg
 from linac_gen.elements.dipole import Dipole
 from linac_gen.elements.drift import Drift
 from linac_gen.elements.edge import Edge
-from linac_gen.elements.field_map import FieldMap
+from linac_gen.elements.field_map import P_CLOCK, P_SYNC, FieldMap, card_p, has_rf_channel
 from linac_gen.elements.field_map_3d import FieldMap3D
 from linac_gen.elements.foil import Foil
-from linac_gen.elements.lattice_commands import LatticeCommand, SetReferenceEnergy
+from linac_gen.elements.lattice_commands import (
+    LatticeCommand, SetReferenceEnergy, SetSyncPhase,
+)
 from linac_gen.elements.sc_grid import ScGridDirective
 from linac_gen.elements.lattice_commands import Freq as FreqCommand
 from linac_gen.elements.marker import Marker
@@ -74,6 +77,62 @@ def _lg_lines(options) -> list:
     return lines
 
 
+def _sync_kinds(elem) -> list[str]:
+    """What each card ``elem`` writes does with a SET_SYNC_PHASE before it:
+    ``"takes"`` (a map or NCELLS at its synchronous phase, which needs one),
+    ``"eats"`` (one that works at another phase: read back, the card would set
+    it) or ``"wastes"`` (a thin gap, a static map: it takes the card, which
+    changes nothing)."""
+    if isinstance(elem, RFGap):
+        return ["wastes"]
+    if isinstance(elem, NCells):
+        return ["takes" if elem.sync_phase else "eats"]
+    if isinstance(elem, SuperposedFieldMap):
+        maps = [c for _z0, c in elem.children]
+    elif isinstance(elem, (FieldMap, FieldMap3D)):
+        maps = [elem]
+    else:
+        return []
+    return ["wastes" if not has_rf_channel(m.field_data.channels) else "takes" if m.p_flag == P_SYNC else "eats"
+            for m in maps]
+
+
+def _plan_sync_cards(elements) -> tuple[set, dict, list]:
+    """Where the SET_SYNC_PHASE cards go, so that every cavity reads back at the
+    phase it has here: ``(moved, before, changed)`` —
+    the indices of the cards not written in their own place; for card ``j`` of
+    element ``i`` (0 but for the maps of a group), the cards to write right
+    before it (``None``: one the lattice does not hold); and the names of the
+    cavities that will take a card although they do not work at their
+    synchronous phase (a card put in, or whose cavity was taken out, after the
+    deck was read).
+
+    The reader lists the cards of a group's maps before the group: they go back
+    inside, each right before its own map, but for the group's first."""
+    moved, before, changed = set(), {}, []
+    waiting = []                        # the cards before the next card that takes one
+    for i, elem in enumerate(elements):
+        if isinstance(elem, SetSyncPhase):
+            waiting.append(i)
+            continue
+        kinds = _sync_kinds(elem)
+        takers = [j for j, kind in enumerate(kinds) if kind == "takes"]
+        for n, j in enumerate(takers):
+            spare = len(waiting) - len(takers) + n          # one card each, spare ones to the first
+            here = waiting[:1 + max(spare, 0)]
+            waiting = waiting[len(here):]
+            if not here:
+                before[i, j] = [None]
+            elif j > 0:
+                before[i, j] = [elements[k] for k in here]
+                moved.update(here)
+        if kinds:
+            if waiting and not takers and kinds[0] == "eats":
+                changed.append(getattr(elem, "name", type(elem).__name__))
+            waiting = []
+    return moved, before, changed
+
+
 def write_tracewin(lattice, filepath, frequency=None):
     """Write a :class:`Lattice` to a TraceWin ``.dat`` file.
 
@@ -95,7 +154,11 @@ def write_tracewin(lattice, filepath, frequency=None):
     * Floating-point values are written with ``g`` format; sufficient
       precision is preserved for a parse–write round-trip.
     * ``GAP`` cards emit ``E0TL`` in **volts** (not MV) and a ``p_flag``
-      4th positional, per the TraceWin schema.
+      4th positional, per the TraceWin schema.  A card's gain takes |q|: a gap
+      that takes the signed charge (an importer's, or one built by hand) is
+      written half a turn away when ``lattice.reference_charge`` is negative.
+    * ``FIELD_MAP`` cards of RF maps carry the P of their ``p_flag``, and each
+      map at its synchronous phase has its own SET_SYNC_PHASE.
     * ``SOLENOID`` cards emit only ``length field aperture`` — ``n_steps``
       is a Linac_Gen-only attribute and is NOT round-trippable via .dat.
     """
@@ -119,6 +182,9 @@ def write_tracewin(lattice, filepath, frequency=None):
             stacklevel=2)
 
     current_freq = None   # last FREQ value written to the file
+    sync_moved, sync_before, sync_changed = _plan_sync_cards(lattice.elements)
+    reference_charge = getattr(lattice, "reference_charge", None)
+    signed_gaps = []      # gaps written for a positive charge, not knowing it
     emitted_fmp = None    # map directory currently in force via FIELD_MAP_PATH
     warned_map_dirs = set()   # absolute-path fallback warned once per dir
 
@@ -162,12 +228,12 @@ def write_tracewin(lattice, filepath, frequency=None):
         tokens = list(required) + [tok for tok, _ in optionals[:last + 1]]
         fh.write(_label_prefix(elem) + keyword + " " + " ".join(tokens) + "\n")
 
-    def _emit_field_map_card(fh, elem, emitted_fmp, label_elem=None):
+    def _emit_field_map_card(fh, elem, emitted_fmp, label_elem=None, card=None):
         """Emit one FIELD_MAP card (with the stateful FIELD_MAP_PATH
         machinery); returns the updated ``emitted_fmp`` state.  Shared
         by plain maps and SUPERPOSE cluster children (``label_elem``: the
         element whose deck label prefixes the card — the maps of a curved
-        cluster keep theirs)."""
+        cluster keep theirs; ``card``: the P to write instead of the map's)."""
         geom = getattr(elem, "geom", None)
         field_file = getattr(elem, "field_file", None)
         if geom is None or not field_file:
@@ -224,9 +290,41 @@ def write_tracewin(lattice, filepath, frequency=None):
             ff,
         ]
         p_flag = int(getattr(elem, "p_flag", 0) or 0)
+        if has_rf_channel(elem.field_data.channels):
+            p_flag = card_p(p_flag)
+        if card is not None:
+            p_flag = card
         optionals = [(str(p_flag), p_flag == 0)]
         _emit_card(fh, "FIELD_MAP", required, optionals, elem=label_elem)
         return emitted_fmp
+
+    def _emit_command(fh, elem):
+        fh.write(_label_prefix(elem)
+                 + " ".join([elem.KEYWORD, *elem.to_tracewin_args()]) + "\n")
+
+    def _emit_sync_before(fh, i, j=0):
+        """The SET_SYNC_PHASE cards planned for map ``j`` of element ``i``."""
+        for card in sync_before.get((i, j), ()):
+            if card is None:
+                fh.write(f"{SetSyncPhase.KEYWORD}\n")
+            else:
+                _emit_command(fh, card)
+
+    def _is_group(e) -> bool:
+        """Written with SUPERPOSE_MAP cards: a group, or a lone map that has one."""
+        return (not getattr(e, "_from_plain_wrap", False) if isinstance(e, SuperposedFieldMap)
+                else getattr(e, "superpose_z0", None) is not None)
+
+    def _joins_the_next_group(i) -> bool:
+        """Whether nothing written after group ``i`` ends it before another group:
+        to TraceWin, FREQ and command cards do not, and the two would be one."""
+        for e in lattice.elements[i + 1:] if _is_group(lattice.elements[i]) else ():
+            if isinstance(e, (SuperposedFieldMap, FieldMap, FieldMap3D)):
+                return _is_group(e)
+            if not isinstance(e, LatticeCommand) and not (
+                    isinstance(e, Marker) and getattr(e, "frequency_MHz", 0.0) > 0):
+                return False
+        return False
 
     # latin-1 keeps written decks byte-compatible with TraceWin and
     # round-trips exactly through our latin-1 readers; a stray char
@@ -243,7 +341,10 @@ def write_tracewin(lattice, filepath, frequency=None):
             fh.write(f"FREQ {_fmt(frequency)}\n")
             current_freq = frequency
 
-        for elem in lattice.elements:
+        for i_elem, elem in enumerate(lattice.elements):
+
+            if i_elem in sync_moved:          # written inside the cluster it serves
+                continue
 
             # Skip Marker(frequency_MHz=…) — the FREQ card is auto-emitted
             # below from the next RF element's `frequency`, so writing both
@@ -310,7 +411,14 @@ def write_tracewin(lattice, filepath, frequency=None):
                 # fold ttf into E0TL on write (otherwise the effective
                 # voltage would not round-trip).
                 e0tl_volts = elem.voltage * 1e6 * elem.ttf
-                required = [_fmt(e0tl_volts), _fmt(elem.phase),
+                phase = elem.phase
+                if not elem.abs_charge:
+                    # the card's gain takes |q|, this gap's the signed charge
+                    if reference_charge is not None and reference_charge < 0:
+                        phase = wrap_deg(phase + 180.0)
+                    elif reference_charge is None and elem.voltage != 0.0:
+                        signed_gaps.append(elem.name)
+                required = [_fmt(e0tl_volts), _fmt(phase),
                             _fmt(elem.aperture)]
                 p_flag = int(getattr(elem, "p_flag", 0) or 0)
                 optionals = [(str(p_flag), p_flag == 0)]
@@ -382,11 +490,7 @@ def write_tracewin(lattice, filepath, frequency=None):
             elif isinstance(elem, LatticeCommand):
                 # SET_*/ADJUST_* round-trip: dump KEYWORD + positional args
                 # produced by the command's own ``to_tracewin_args``.
-                args = elem.to_tracewin_args()
-                if args:
-                    fh.write(_label_prefix(elem) + f"{elem.KEYWORD} " + " ".join(args) + "\n")
-                else:
-                    fh.write(_label_prefix(elem) + f"{elem.KEYWORD}\n")
+                _emit_command(fh, elem)
 
             elif isinstance(elem, Marker):
                 name = getattr(elem, "name", "") or ""
@@ -516,6 +620,7 @@ def write_tracewin(lattice, filepath, frequency=None):
                               t.input.Ts, t.input.kTp, t.input.k2Tpp,
                               t.output.Ts, t.output.kTp, t.output.k2Tpp):
                         trailing.append((_fmt(v), False))
+                _emit_sync_before(fh, i_elem)
                 _emit_card(fh, "NCELLS", required, trailing, elem=elem)
 
             elif isinstance(elem, SuperposedFieldMap):
@@ -528,6 +633,15 @@ def write_tracewin(lattice, filepath, frequency=None):
                 # by the generic check above (the container's
                 # ``frequency`` property returns the single RF frequency
                 # enforced at construction).
+                _emit_sync_before(fh, i_elem)
+                if not getattr(elem, "clock_at_start", False):
+                    apart = [c.name for z0, c in elem.children if abs(z0) > 1e-12 and c.p_flag == P_CLOCK
+                             and has_rf_channel(c.field_data.channels)]
+                    if apart:
+                        warnings.warn(
+                            f"write_tracewin: {', '.join(apart)} in {elem.name!r} runs on the line's clock "
+                            "from its own start; the card's P = 1 counts from the group's start, so it "
+                            "reads back at another phase", stacklevel=2)
                 for dz_mk, mk in getattr(elem, "interior_markers", []):
                     fh.write(f"SHIFT_IN_FIELD_MAP {_fmt(dz_mk)}\n")
                     kw_mk = getattr(mk, "origin_keyword", None) or "MARKER"
@@ -556,10 +670,24 @@ def write_tracewin(lattice, filepath, frequency=None):
                         emitted_fmp = _emit_field_map_card(fh, child,
                                                            emitted_fmp)
                 else:
-                    for z0, child in elem.children:
+                    # TraceWin takes the P of the cluster's first card, a
+                    # static map's too, for every map without SET_SYNC_PHASE
+                    own = [(c.name, card_p(c.p_flag)) for _z0, c in elem.children
+                           if has_rf_channel(c.field_data.channels) and c.p_flag != P_SYNC]
+                    first = own[0][1] if own else None
+                    other = [n for n, p in own if p != first]
+                    if other:
+                        warnings.warn(
+                            f"write_tracewin: the maps of {elem.name!r} do not all count their phase from the "
+                            f"same start; P of a group's first card holds for all its maps, so {', '.join(other)} "
+                            "reads back at another phase", stacklevel=2)
+                    for j, (z0, child) in enumerate(elem.children):
+                        if j:
+                            _emit_sync_before(fh, i_elem, j)
                         fh.write(f"SUPERPOSE_MAP {_fmt(z0)}\n")
-                        emitted_fmp = _emit_field_map_card(fh, child,
-                                                           emitted_fmp)
+                        emitted_fmp = _emit_field_map_card(fh, child, emitted_fmp, card=None if j else first)
+                if _joins_the_next_group(i_elem):
+                    fh.write(f"DRIFT 0 {_fmt(elem.aperture)}\n")      # keeps the two groups apart
 
             elif isinstance(elem, (FieldMap, FieldMap3D)):
                 # Schema: geom L phase R kb ke ki ka filename [p_flag]
@@ -568,10 +696,13 @@ def write_tracewin(lattice, filepath, frequency=None):
                 # are parser provenance).  A single-child z0=0 cluster
                 # re-parses as the plain element carrying superpose_z0
                 # provenance — re-emit its SUPERPOSE_MAP line.
+                _emit_sync_before(fh, i_elem)
                 sz0 = getattr(elem, "superpose_z0", None)
                 if sz0 is not None:
                     fh.write(f"SUPERPOSE_MAP {_fmt(sz0)}\n")
                 emitted_fmp = _emit_field_map_card(fh, elem, emitted_fmp)
+                if _joins_the_next_group(i_elem):
+                    fh.write(f"DRIFT 0 {_fmt(elem.aperture)}\n")
 
             elif isinstance(elem, Foil):
                 # HELIX-specific extension; TraceWin parses this line as a
@@ -610,3 +741,15 @@ def write_tracewin(lattice, filepath, frequency=None):
                         "is read back", UserWarning, stacklevel=2)
 
         fh.write("END\n")
+
+    if sync_changed:
+        warnings.warn(
+            f"write_tracewin: a SET_SYNC_PHASE stands before {', '.join(map(repr, sync_changed[:4]))}, "
+            "which does not work at its synchronous phase in this lattice: read back, the card "
+            "makes its phase the synchronous one.", UserWarning, stacklevel=2)
+    if signed_gaps:
+        warnings.warn(
+            f"write_tracewin: {len(signed_gaps)} gap(s) that take the signed charge "
+            f"(e.g. {signed_gaps[0]!r}) are written as for a positive beam, since a GAP card's "
+            "gain takes |q|: for a negative beam set lattice.reference_charge = -1, or build "
+            "them with abs_charge=True.", UserWarning, stacklevel=2)

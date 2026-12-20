@@ -78,17 +78,23 @@ restored on teardown.
   fundamental theorem of beam loading), predicted from the entry
   charge; the full induced phasor of the charge that actually
   traversed is added at exit.
-- **ψ-pinning**: `SET_SYNC_PHASE` cavities calibrate lazily per pass
-  and would re-fit against the *loaded* voltage — wrong, because the
-  LLRF pins the design operating point.  The train's one **design
-  pass** calibrates every such cavity once at nominal voltage and pins
-  ψ for all bunch passes; pins are runner-scoped and cleared on
-  teardown (even on abort), so a train can never contaminate later
-  runs on the shared lattice.
+- **The RF runs on the clock**: the train's one **design pass** sets every
+  cavity, and all bunch passes keep what it set.  A `SET_SYNC_PHASE` cavity
+  keeps its calibration ψ (per pass it would be re-fitted against the *loaded*
+  voltage), and every cavity, however its card gives the phase (`GAP`, `NCELLS`,
+  a `FIELD_MAP` card with or without `SET_SYNC_PHASE`, a map of a
+  `SUPERPOSE_MAP` group), keeps the RF clock at which the design bunch reached
+  it.  A bunch that lost energy upstream is late at the next cavities and finds
+  their phases off by the delay.  What is held is runner-scoped and cleared on
+  teardown (even on abort), so a train can never contaminate later runs on the
+  shared lattice; the replays of the hybrid mode carry it with them.
 - **Design quantities**: `dW_design` is measured by the design pass;
   `V_design = |dW/cos φ_s|` where derivable.  At a zero crossing
   (buncher, `cos φ_s ≈ 0`) it is **not** derivable — `v_design_MV`
-  becomes a required sidecar input (loud refusal otherwise).
+  becomes a required sidecar input (loud refusal otherwise).  `φ_s` comes from
+  the element; an RF field map without `SET_SYNC_PHASE` and a `SUPERPOSE_MAP`
+  group need it in the sidecar.  HELIX warns where a given `φ_s` contradicts the
+  energy the cavity gave on the design pass.
 
 ### Dipole-HOM wakes / cumulative BBU
 
@@ -117,20 +123,15 @@ What the v1 model does and does not couple — the honest boundary:
 | approximation | statement |
 |---|---|
 | weak-coupling sequential pass | bunch k+1 sees the cavity state left by bunches 1..k (exact causality for loading/HOMs); there is **no back-action within a bunch's own pass** beyond the half self-kick |
-| ψ-pin | the design operating point is LLRF-pinned; bunches never re-fit synchronous phases against loaded voltages |
+| RF on the clock | every cavity keeps the phase the design pass gave it; bunches never re-fit synchronous phases against loaded voltages or their own arrival |
 | half self-kick | entry applies half the bunch's own predicted induced voltage (fundamental theorem); exit adds the full induced phasor of the traversed charge |
 | generator model | the generator holds `V_design` rigidly — no LLRF feedback/adaptive compensation in v1 |
 | hybrid: no pass-2→pass-1 feedback | replayed bunches do not update the fast pass's phasor histories (single forward sweep) |
-| fast-mode ledger | per-bunch exit energy assumes a separable gain `V_eff·cos φ_eff` (exact for thin `RFGap`, first order for field maps/NCells), **no time-of-flight feedback**, loss-free charge `I/f_bunch`; the HOM centroid perturbation drifts between cavities (exact for the Delayen reduced lattice, first order elsewhere) |
-| fast-mode ledger at zero crossings | at a **pure buncher** (\|cos φ_s\| ≈ 0) the ledger amplitude is the sidecar `v_design_MV` with a sign that follows how the phase was established — ψ-**calibrated** cavities (`SET_SYNC_PHASE`) absorb the species charge (effective `+V`, verified against tracked H⁻ on the PIP-II MEBT bunchers), **prescribed**-phase elements keep the raw `q·V` law; the *sign* matches tracking in both cases, but the *magnitude* remains per-cavity first order and overestimates chained/multi-gap responses by factors of ~2–4 (MEBT 4-cavity chain ×1.9, 4-cell NCells ×4) — the phase/phasor channel is unaffected and stays the validated output |
+| fast-mode ledger | the energy and the delay of each bunch are followed from cavity to cavity against the design bunch (`linac_gen/train/ledger.py`), the cavities without a sidecar entry included: exact for thin gaps with drifts and magnets between them, first order in the deviations in field maps and `NCELLS` (four bunchers of an MEBT: within 0.01 % of the tracked energy change for the first bunches, 0.3 % at the end of a 550 µs pulse); loss-free charge `I/f_bunch`, so a line that loses particles is loaded a little too much; the HOM centroid perturbation drifts between cavities (exact for the Delayen reduced lattice, first order elsewhere) |
 | distinct neighbours: shared Lorentz boost | the neighbour snapshot is deposited in the live bunch's boosted frame — first order in the inter-bunch energy difference of adjacent bunches |
 | envelope frequency asymmetry | the envelope's exit-frequency carry-over ignores `frequency_offset` (it carries `element.frequency`; MP carries the effective frequency) — the solver **warns loudly** when one is set on a `mode="envelope"` train |
 | unsupported backends | the torch PIC and the HALO-PIC learned corrector have **no train path** (`NotImplementedError` / refusal — numpy 3-D PIC only); `periodic_phase=True` beams are refused (the fold collapses the train structure) |
 | inert knobs are refused | `charge_scale`, `jitter`, and explicit `select_bunches` outside hybrid are **refused at construction** — no v1 runner consumes them, and the study never accepts an input it would ignore |
-
-Arrival-time observables across RF-frequency jumps additionally require
-`FREQ` cards (the per-element fallback leaves the phase clock
-unrescaled; the runner warns).
 
 ## Parameters
 
@@ -170,7 +171,7 @@ Physics inputs are never defaulted: with beam loading on, `r_over_q` +
   q_loaded: 5280.0
   detuning_Hz: 0.0       # optional
   v_design_MV: 0.085     # optional; REQUIRED for zero-crossing bunchers
-  # phi_s_deg: -90.0     # optional; else derived from the element
+  # phi_s_deg: -90.0     # the cavity's phase; else taken from the element
   hom_modes:             # required only when physics.hom is on
     - {f_MHz: 585.0, r_over_q_t: 50.0, q_loaded: 1.0e4, polarization_deg: 0.0}
 ```

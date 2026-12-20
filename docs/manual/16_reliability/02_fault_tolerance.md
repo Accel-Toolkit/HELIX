@@ -37,7 +37,8 @@ circular card's radius), above `aperture_edge` (1.0) and above the baseline's
 own ratio at that element, so a scraper the beam already fills does not mask
 the rest of the line (envelope mode loses no particle, so this is the term
 that sees a fault that steers the beam into the wall).  The compensated run is
-judged with it too; `faults.csv` gives the ratio and its element.  A lost beam is always critical.  The failure engine's
+judged with it too; `faults.csv` gives the ratio and its element.  A lost beam is always critical; so is an envelope
+whose emittance has diverged (10⁶ times the nominal one, or no number at all), which counts as a lost beam and ranks first.  The failure engine's
 criticality *score* (weighted transmission loss, emittance growths and energy
 deviation) ranks the cases; the rule decides the verdict.  Both are recorded
 per case in `legs/faults/faults.csv`, together with the exit-clock slip
@@ -67,18 +68,19 @@ downstream re-phased (S1) and frozen (S10):
 | family | n | FDR rule, re-phased | same, energy term off | paper rule, re-phased | paper rule, frozen |
 |---|---|---|---|---|---|
 | MEBT bunchers | 4 | 4 | 4 | 3 | 3 |
-| HWR | 8 | 8 | 8 | 7 | 7 |
-| SSR1 | 16 | 16 | 13 | 12 | 7 |
-| SSR2 | 35 | 35 | 9 | 5 | 1 |
-| LB650 | 36 | 36 | 2 | 0 | 2 |
-| HB650 | 24 | 24 | 1 | 0 | 0 |
-| **all** | 123 | 123 | 37 | 27 | 20 |
+| HWR | 8 | 8 | 8 | 7 | 8 |
+| SSR1 | 16 | 16 | 13 | 11 | 16 |
+| SSR2 | 35 | 35 | 6 | 3 | 35 |
+| LB650 | 36 | 36 | 4 | 0 | 36 |
+| HB650 | 24 | 24 | 1 | 0 | 19 |
+| **all** | 123 | 123 | 36 | 24 | 117 |
 
 Read across a row: the 0.5 % energy term alone makes every cavity critical
 (the smallest cavity of the line takes more than 0.5 % of 800 MeV — the term
 restates the voltage list, and is what a compensation has to recover), the
 emittance terms carry the physics, and under the paper's own rule the pattern
-of that study reappears — the front end critical, the elliptical sections
+of that study reappears with the RF re-phased — the front end critical, the
+elliptical sections
 not — with two model differences left: the envelope model has no losses and no
 separatrix, so the SSR2 cases the paper found critical through longitudinal
 blow-up (its ε_z growth reaches 10⁵ %) stay below 10 % here, and its HWR
@@ -87,6 +89,14 @@ multiparticle verification of the critical and top non-critical cases is for.
 (The paper's introduction quotes the 5 % / 10⁻⁴ / 0.5 % thresholds while its
 classification section applies 10 % / 1 %; the table above is against the
 latter, the numbers it reports.)
+
+With the RF frozen nearly every cavity is critical.  The beam that one cavity no
+longer accelerates is late at the next ones, leaves their buckets and is not
+accelerated further: the nearer the lost cavity is to the front, the lower the
+energy it leaves the linac with.  So a lost cavity needs the linac behind it
+re-phased, or compensated.  (Recomputed on the campaign's deck in December 2026: the frozen
+bracket was wrong until 1.24.1, see the [overview](01_overview.md), and four
+re-phased cases changed with the `SET_SYNC_PHASE` correction of October 2026.)
 
 ## Compensation
 

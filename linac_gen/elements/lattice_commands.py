@@ -90,11 +90,13 @@ class Freq(LatticeCommand):
 
     TraceWin semantics: the RF reference frequency that the running clock
     (``ref.phi_s``) uses changes AT THE CARD, not at the next RF element.
-    With an input beam defined at a different frequency (e.g. the PIP-II
-    HB650 example: beam 804.6 MHz, lattice ``FREQ 804.96``), switching only
-    at the first cavity leaves the clock running slow over the entrance
-    section — a ~0.5° arrival-phase error that seeds a spurious relative
-    synchrotron oscillation against TraceWin (validated on ``fnalscl``).
+    With an input beam defined at a different frequency (e.g. beam
+    804.6 MHz, lattice ``FREQ 804.96``), switching only at the first cavity
+    leaves the clock running slow over the entrance section — a ~0.5°
+    arrival-phase error that seeds a spurious relative synchrotron
+    oscillation against TraceWin (validated on ``fnalscl``).  Frequencies
+    that nearly fit, as those two, are usually a typing error: the clock
+    says so (``ReferenceParticle.switch_clock``).
 
     ``apply_command`` converts the machine clock and the beam's longitudinal
     phase coordinate to the new frequency's degrees, time-continuously:

@@ -68,8 +68,8 @@ repeats manually before importing.
 | `SOLENOID` | L B aperture | [Solenoid](../03_elements/03_solenoid.md) |
 | `BEND` | angle ρ [field_index aperture hv] | [Dipole](../03_elements/04_dipole.md) |
 | `EDGE` | pole_rotation ρ gap k1 k2 [aperture hv] | [Edge](../03_elements/05_edge.md) |
-| `GAP` | e0tl φ_s aperture [p_flag] | [RFGap](../03_elements/06_rfgap.md) |
-| `FIELD_MAP` | geom L θ_i R kb ke Ki Ka FileName [p_flag] | [FieldMap](../03_elements/07_fieldmap.md) |
+| `GAP` | e0tl φ_s aperture [P] | [RFGap](../03_elements/06_rfgap.md); gains \|q\|·E0TL·cos φ_s, for H⁻ as for protons; with P = 1 it fires at the line's clock minus φ_s |
+| `FIELD_MAP` | geom L θ_i R kb ke Ki Ka FileName [P] | [FieldMap](../03_elements/07_fieldmap.md); θ_i is the RF phase at the map's entrance, or absolute with P = 1 ([what the phase means](../03_elements/07_fieldmap.md#what-the-phase-means)) |
 | `RFQ_CELL` | (Toutatis format) | [RfqCell](../03_elements/09_rfqcell.md) |
 | `THIN_STEERING` / `STEERER` | bx_l by_l aperture [elec] | [Steerer](../03_elements/14_steerer.md) |
 | `APERTURE` | dx dy aperture_type | [Aperture](../03_elements/12_aperture.md) |
@@ -122,7 +122,7 @@ See [Matching → SET / ADJUST](../07_matching/02_set_adjust.md):
 
 | Keyword (with slots) | Effect |
 |---|---|
-| `SET_SYNC_PHASE` | (no args) interpret the next `FIELD_MAP`'s θᵢ as the synchronous phase |
+| `SET_SYNC_PHASE` | (no args) the phase of the very next `FIELD_MAP` or `NCELLS` is the synchronous phase; a `GAP` or a static map that comes first takes the card, for nothing |
 | `SET_TWISS family αx βx αy βy αz βz kax kbx kay kby kaz kbz` | Twiss target (no emittance slots; the k-flags select which values are constrained) |
 | `SET_POSITION k x xp y yp` | centroid-position constraint |
 | `SET_SIZE k x y φ k2` | beam-size constraint |
@@ -317,7 +317,7 @@ checked against MAD-X itself in `tests/io/test_madx_lines.py`.
 | `SEXTUPOLE` | thin `Multipole` between half drifts (`k2·l`; `tilt` → `tilt_deg`, a bare `tilt` = π/6; a skew component `k2s` turns it as MAD-X does: √(k2² + k2s²) at `tilt` − atan2(k2s, k2)/3) |
 | `MULTIPOLE` | `Multipole` (`knl`, `ksl`; `tilt` → `tilt_deg`, same rotation sense as MAD-X's `tilt` and `Quadrupole.skew_angle`).  In MAD-X a dipole component `knl[0]` or an `angle` makes the multipole a thin bend — the reference orbit turns there — and its `TWISS` takes `ksl[0]` as a vertical one.  HELIX's `Multipole` has no curvature — the dipole part is a kick about a straight reference — and the import says so |
 | `MATRIX` | `MatrixElement` (`rm11…rm66` converted from MAD-X's canonical basis at the local reference energy and clock, about HELIX's reference orbit: the `pt` a map gives that orbit is the reference's energy gain, `ref_gain`, and the rest of its kicks an offset of every particle).  The clock comes from the sequence's cavities, and with none it is 352.21 MHz; the element records it (`clock_mhz`) and, run at another frequency, gives the same map in that frequency's degrees. |
-| `RFCAVITY` | `RFGap` (`volt` in MV; `lag` follows the MAD-X definition — reference gain `V·sin(2π·lag)`, **not** multiplied by the charge, whereas HELIX gains `q·V·T·cos φs` — so the synchronous phase is `360·lag − 90°`, plus 180° when `volt` and the charge have opposite signs; TTF = 1) |
+| `RFCAVITY` | `RFGap` (`volt` in MV; `lag` follows the MAD-X definition — reference gain `V·sin(2π·lag)`, **not** multiplied by the charge, whereas the gap this builds gains `q·V·T·cos φs` — so the synchronous phase is `360·lag − 90°`, plus 180° when `volt` and the charge have opposite signs; TTF = 1) |
 | `SOLENOID` | `Solenoid` (`ks` → field via Bρ) |
 | `MARKER` | `Marker` |
 | `MONITOR` / `HMONITOR` / `VMONITOR` | `Marker` (BPM-flagged) |
@@ -403,7 +403,7 @@ charge=…` since MAD-X has no named particle for them):
 | `Quadrupole` | `QUADRUPOLE` (`k1 = G/Bρ`; `skew_angle` → `tilt`; `g3…g6` / `gfr` are not representable and warn) |
 | `Edge` + `Dipole` + `Edge` | one `SBEND` (`l` = arc, signed `angle`, `e1`/`e2 = sign(angle·ρ)·β` from the pole rotations, `k1 = −n/ρ²`, `tilt=pi/2` for a vertical bend, `hgap`/`fint`/`fintx` from the edge gaps and K1s; a non-default edge K2 warns).  `SET_*`/`ADJUST_*` cards between the edges and the body stay comments, a magnet split into consecutive `BEND` cards keeps its one edge pair, and edges whose ρ or plane disagree with the body are folded with a warning.  A lone `Dipole` becomes an `SBEND` with `e1=e2=0`; `RBEND` is never written |
 | `Solenoid` | `SOLENOID` (`ks = B/Bρ`) |
-| `RFGap` | `RFCAVITY, l=0` (`volt = sign(q)·V·TTF` — MAD-X does not multiply the RF kick by the charge and has no transit-time factor, so the sign carries the species and a TTF ≠ 1 is folded into `volt` with a warning; `lag = (φs + 90°)/360°`, the inverse of the import rule; `freq` in MHz) |
+| `RFGap` | `RFCAVITY, l=0` (`volt = sign(q)·V·TTF`, or `+V·TTF` for a gap that takes \|q\|, as a TraceWin card's does — MAD-X does not multiply the RF kick by the charge and has no transit-time factor, so the sign carries the species and a TTF ≠ 1 is folded into `volt` with a warning; `lag = (φs + 90°)/360°`, the inverse of the import rule; `freq` in MHz) |
 | `Steerer` (magnetic) | `KICKER` (`hkick`/`vkick` from ∫B·dl and the signed Bρ; electric steerers are not representable) |
 | `Multipole` | `MULTIPOLE, knl={…}, ksl={…}, tilt` (same sense, see the import row).  A dipole component `knl[0]` / `ksl[0]` is a kick about a straight reference in HELIX but a thin bend in MAD-X (see the import row): the export warns, and reading the file back gives the same kick |
 | `Aperture` | `RCOLLIMATOR` / `ECOLLIMATOR` with both `xsize`/`ysize` (MAD-X `TRACK` losses) and `apertype`/`aperture` (its `APERTURE` module); the rectangular family (types 0, 3, 4, 5) is rectangular, type 1 circular; pepperpot and ring are not representable |

@@ -94,7 +94,7 @@ SCHEMA: dict[str, Optional[list[Field]]] = {
         Field("ki",        float, default=0.0),      # SC compensation
         Field("ka",        int,   default=1),        # aperture flag
         Field("filename",  str,   required=True),
-        Field("p_flag",    int,   default=0),
+        Field("p_flag",    int,   default=0),        # P: 0 phase at the entrance, 1 absolute
     ],
     "FIELD_MAP_PATH": [
         Field("path", str, required=True),     # abs or relative to .dat dir

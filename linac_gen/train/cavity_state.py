@@ -19,10 +19,15 @@ Conventions (anchored by tests/train/test_beam_loading.py):
     dV_b = -(omega (R/Q) q / 2) e^{-i phi_s}; the phasor decays and
     rotates between arrivals as e^{-dt/tau} e^{i 2 pi df dt} with
     tau = 2 Q_L / omega.
+  * phi_s is the SYNCHRONOUS phase (gain = +V cos phi_s for the actual
+    beam), whatever the element's own phase means; a bunch that arrives
+    late by d has the cos-argument phi_s + d.
   * The kick a bunch sees maps onto the existing FieldError slots via
     V_tot = V_design + V_b:  voltage_rel = |V_tot|/V_design - 1,
     phase_offset = arg(V_tot) [deg]  (Re[V e^{i phi}] = |V| cos(phi +
-    arg V), matching effective_voltage * cos(effective_phase + dphi)).
+    arg V), matching effective_voltage * cos(effective_phase + dphi));
+    with the opposite sign for a cavity that fires at the clock minus its
+    phase (P = 1 of an NCELLS or a GAP; ``phase_hold.phase_sense``).
 
 Dipole-HOM state (M4) also lives on `_CavityState` (``hom`` /
 ``hom_last_slot`` + the design-pass records the fast centroid model
@@ -49,7 +54,7 @@ class CavityMode:
     q_loaded: float
     detuning_Hz: float = 0.0
     v_design_MV: Optional[float] = None   # None -> derive from design pass
-    phi_s_deg: Optional[float] = None     # None -> derive from the element
+    phi_s_deg: Optional[float] = None     # the cavity's own phase; None -> derive from the element
     hom_modes: list = field(default_factory=list)   # list[hom.HOMMode]
 
 
@@ -62,6 +67,10 @@ class _CavityState:
     v_beam: complex = 0j               # MV, rotating frame
     last_slot: Optional[int] = None
     dw_design_MeV: float = 0.0
+    # The reference in front of the cavity on the design pass, and how much
+    # later than it the bunch now being tracked arrives (deg of the cavity's RF).
+    design_ref: object | None = field(default=None, repr=False)
+    late_deg: float = 0.0
     # ---- dipole-HOM state (M4) — separate slot clock from the
     # fundamental's so BeamLoadingManager and HomManager can share one
     # registry without clobbering each other's decay bookkeeping.
@@ -203,9 +212,11 @@ class CavityStateRegistry:
                                                      math.sin(rot))
 
     @staticmethod
-    def induced_dv_MV(st: _CavityState, charge_C: float) -> complex:
-        """Bunch-induced voltage phasor (MV), rotating frame."""
+    def induced_dv_MV(st: _CavityState, charge_C: float,
+                      late_deg: float = 0.0) -> complex:
+        """Bunch-induced voltage phasor (MV), rotating frame; ``late_deg``:
+        how much later than the design arrival the bunch comes (RF degrees)."""
         omega = 2.0 * math.pi * st.frequency_MHz * 1e6
         mag_V = omega * st.mode.r_over_q * charge_C / 2.0
-        phi = math.radians(st.phi_s_deg)
+        phi = math.radians(st.phi_s_deg + late_deg)
         return -(mag_V * 1e-6) * complex(math.cos(-phi), math.sin(-phi))

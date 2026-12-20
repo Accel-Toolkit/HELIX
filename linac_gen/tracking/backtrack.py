@@ -148,6 +148,7 @@ class BoundaryState:
     clock: float = 0.0       # MHz, the machine clock phi_s is counted on (0: the frequency)
     rf_shift: float = 0.0    # deg, SET_BEAM_PHASE_ERROR's RF shift in force here
     rf_rephase: float = 0.0  # deg, and its correction
+    f_beam: float = 0.0      # MHz, the input beam's frequency (0: the frequency)
 
     def make_ref(self, species) -> ReferenceParticle:
         ref = ReferenceParticle(species=species, w_kin=self.w_kin,
@@ -156,6 +157,8 @@ class BoundaryState:
         ref.phi_s = self.phi_s
         if self.clock > 0.0:
             ref._clock = self.clock
+        if self.f_beam > 0.0:
+            ref.f_beam = self.f_beam
         ref.rf_shift = self.rf_shift
         ref.rf_rephase = self.rf_rephase
         return ref
@@ -209,7 +212,7 @@ def build_replay_table(lattice, entrance_ref: ReferenceParticle, *,
         table.append(BoundaryState(
             index=i, s=ref.s, w_kin=ref.w_kin, phi_s=ref.phi_s,
             frequency=ref.frequency, clock=ref._clock, sc_factor=sc_factor,
-            rf_seen=rf_seen, rf_shift=ref.rf_shift, rf_rephase=ref.rf_rephase,
+            rf_seen=rf_seen, rf_shift=ref.rf_shift, rf_rephase=ref.rf_rephase, f_beam=ref.f_beam,
             element_name=getattr(element, "name", "?"),
         ))
         if _is_rf_bunching_element(element):
@@ -251,7 +254,7 @@ def build_replay_table(lattice, entrance_ref: ReferenceParticle, *,
     table.append(BoundaryState(
         index=end + 1, s=ref.s, w_kin=ref.w_kin, phi_s=ref.phi_s,
         frequency=ref.frequency, clock=ref._clock, sc_factor=sc_factor, rf_seen=rf_seen,
-        rf_shift=ref.rf_shift, rf_rephase=ref.rf_rephase,
+        rf_shift=ref.rf_shift, rf_rephase=ref.rf_rephase, f_beam=ref.f_beam,
         element_name="EXIT",
     ))
     return table

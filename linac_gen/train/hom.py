@@ -51,8 +51,9 @@ frame.
 
 Bookkeeping (shared with M2/M3): phasors advance between bunch arrivals
 on the train slot clock (T_slot = 1/f_bunch); arrival-time differences
-at EVERY cavity equal slot differences x T_slot (rigid time-of-flight —
-the M3 no-TOF-feedback approximation).  Each mode advances at its OWN
+at EVERY cavity equal slot differences x T_slot (the delay of a bunch
+that the beam loading has slowed down is not counted here).  Each mode
+advances at its OWN
 (i omega - 1/tau): there is no rotating frame here — `w` is the complex
 envelope in absolute time, V_t(now) = Im[w].
 

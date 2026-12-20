@@ -1,6 +1,7 @@
 # linac_gen/elements/rf_gap.py
 """RF gap element: thin kick that accelerates particles and provides transverse RF defocusing."""
 import numpy as np
+from linac_gen.core.reference import per_beam_degree
 from linac_gen.elements.base import ThinKickElement
 from linac_gen.elements.mixins import Misalignment, FieldError
 
@@ -35,6 +36,12 @@ class RFGap(ThinKickElement, Misalignment, FieldError):
           * ``voltage_rel`` — relative amplitude error (V → V·(1+δ))
           * ``phase_offset`` — additive phase error in degrees
           * ``frequency_offset`` — additive frequency error in MHz
+    abs_charge : bool
+        The charge in the energy gain ``q·V·T·cos(phase)`` and in the RF
+        defocusing.  False (default): the signed charge, so a negative beam
+        gains at ``phase`` 180°.  True: |q|, as TraceWin does for a GAP card
+        and :class:`~linac_gen.elements.ncells.NCells` does — ``phase`` is then
+        the synchronous phase of either charge.  The TraceWin reader sets it.
     """
 
     # Matrix-affecting params for the opt-in `get_element_matrix(cache=)`
@@ -45,6 +52,7 @@ class RFGap(ThinKickElement, Misalignment, FieldError):
     _cache_keys: tuple[str, ...] = (
         "voltage", "voltage_rel", "phase", "phase_offset",
         "frequency", "frequency_offset", "ttf", "p_flag", "sync_phase_pin",
+        "abs_charge",
     )
 
     # Frozen-phase mode (reliability campaigns; linac_gen/reliability/pins.py).
@@ -53,12 +61,16 @@ class RFGap(ThinKickElement, Misalignment, FieldError):
     # While it is set, the gap fires at the design RF phase instead of at
     # the deck's synchronous phase: a reference that arrives off-design
     # (an upstream cavity down) sees the clock slip as a phase error,
-    # exactly as a field-map cavity does through its ψ pin.  None (the
+    # exactly as a field-map cavity does through its clock pin.  None (the
     # class default) = today's arithmetic, untouched; ``_entry_phi_s`` is
-    # the clock the last pass saw, which the harvester reads.  Unlike
+    # the clock the last pass saw (the correction of a SET_BEAM_PHASE_ERROR
+    # card included), which the harvester reads.  Unlike
     # TraceWin's ``p_flag``, this is not a deck setting.
     sync_phase_pin: float | None = None
     _entry_phi_s: float | None = None
+
+    # The signed charge, for a gap pickled before the attribute existed too.
+    abs_charge: bool = False
 
     # Multibunch hybrid-replay channel (linac_gen/train/replay.py):
     # static transverse HOM kick [mrad] consumed once at element ENTRY
@@ -76,13 +88,15 @@ class RFGap(ThinKickElement, Misalignment, FieldError):
                  pitch_deg: float = 0.0, yaw_deg: float = 0.0,
                  voltage_rel: float = 0.0,
                  phase_offset: float = 0.0,
-                 frequency_offset: float = 0.0):
+                 frequency_offset: float = 0.0,
+                 abs_charge: bool = False):
         super().__init__(name=name, aperture=aperture)
         self.voltage = voltage      # design peak voltage V0 (MV)
         self.phase = phase          # design synchronous phase phi_s (deg)
         self.frequency = frequency  # design RF frequency (MHz)
         self.ttf = ttf              # transit time factor T (dimensionless)
         self.p_flag = p_flag        # TraceWin phase-mode flag (0 rel / 1 abs / ...)
+        self.abs_charge = bool(abs_charge)      # the gain takes |q| (a TraceWin GAP card)
         self._init_misalignment(dx=dx, dy=dy, dz=dz, tilt_deg=tilt_deg,
                                 pitch_deg=pitch_deg, yaw_deg=yaw_deg)
         self._init_field_error(voltage_rel=voltage_rel,
@@ -101,25 +115,54 @@ class RFGap(ThinKickElement, Misalignment, FieldError):
     def effective_frequency(self) -> float:
         return self.frequency + self.frequency_offset
 
+    def force_charge(self, species) -> int:
+        """The charge state the gain and the RF defocusing take: ``species``'
+        own, or its absolute value (``abs_charge``)."""
+        return abs(species.charge) if self.abs_charge else species.charge
+
     def _operating_phase(self, ref) -> float:
         """The phase the gap fires at (deg): the effective synchronous
         phase, plus — only while ``sync_phase_pin`` is set — the reference
-        clock's slip against the design pass, wrapped to ±180°.  The clock
-        and the pin are in degrees at the reference frequency; a gap whose
-        frequency differs from the reference clock's at its entrance is
-        refused by the pin harvest (``linac_gen.reliability.pins``), so no
-        scaling is applied to them here — the two engines switch the reference
-        frequency at different points of a per-element jump.  (A
-        SET_BEAM_PHASE_ERROR shift is put on the gap's clock by
-        :meth:`rf_shift_deg`.)"""
+        clock's slip against the design pass, wrapped to ±180°; with
+        ``p_flag`` 1 (a GAP card's P = 1, an absolute phase) the RF clock
+        minus the effective phase, as TraceWin fires it and as an NCELLS with
+        P = 1.  The pin is in degrees at the reference frequency before a jump
+        of the gap's own, and the slip is put on the gap's clock.  The two
+        engines make such a jump at different points, so the reliability pin
+        harvest (``linac_gen.reliability.pins``) refuses it."""
         # SET_BEAM_PHASE_ERROR: its RF shift moves the phase every gap's beam
-        # sees; its correction moves the clock, which only a pinned gap reads
+        # sees; its correction moves the clock, which only a pinned or an
+        # absolute gap reads
         shift = self.rf_shift_deg(ref)
         pin = self.sync_phase_pin
+        if self.p_flag == 1:
+            return self._clock_scale(ref) * self._clock(ref) - self._absolute_phase(ref) + shift
         if pin is None:
             return self.effective_phase + shift
-        slip = float(ref.phi_s) + float(getattr(ref, "rf_rephase", 0.0)) - float(pin)
+        slip = self._clock_scale(ref) * (self._clock(ref) - float(pin))
         return self.effective_phase + shift + ((slip + 180.0) % 360.0 - 180.0)
+
+    def _absolute_phase(self, ref) -> float:
+        """The phase of a ``p_flag`` 1 gap in degrees of its own frequency.  The
+        card's counts in degrees of the input beam's, as in TraceWin 2.28: behind
+        a ``FREQ`` change it is multiplied by the ratio of the two.  A phase
+        error is in the gap's degrees."""
+        f = self.frequency if self.frequency > 0 else ref.frequency
+        return self.phase * per_beam_degree(ref, f) + self.phase_offset
+
+    @staticmethod
+    def _clock(ref) -> float:
+        """The RF clock ω·t at ``ref`` (deg), the correction of a
+        SET_BEAM_PHASE_ERROR included."""
+        return float(ref.phi_s) + float(getattr(ref, "rf_rephase", 0.0))
+
+    def _clock_scale(self, ref) -> float:
+        """Degrees of the clock the gap runs on per degree of ``ref``'s: not 1
+        where the gap still has to make a jump of its own."""
+        f_eff = self.effective_frequency
+        if f_eff > 0 and f_eff != ref.frequency and hasattr(ref, "clock_scale"):
+            return ref.clock_scale(self.frequency if self.frequency > 0 else f_eff, f_eff)
+        return 1.0
 
     def rf_shift_deg(self, ref) -> float:
         """SET_BEAM_PHASE_ERROR's RF shift in force at this gap, in degrees of
@@ -127,19 +170,16 @@ class RFGap(ThinKickElement, Misalignment, FieldError):
         its own reads it before its jump in the tracker and the matrix walks
         and after it in the envelope, so it is put on the gap's clock here."""
         shift = float(getattr(ref, "rf_shift", 0.0))
-        f_eff = self.effective_frequency
-        if shift and f_eff > 0 and f_eff != ref.frequency and hasattr(ref, "clock_scale"):
-            shift *= ref.clock_scale(self.frequency if self.frequency > 0 else f_eff, f_eff)
-        return shift
+        return shift * self._clock_scale(ref) if shift else shift
 
     def apply_kick(self, beam) -> None:
         """Apply energy kick, adiabatic damping, and RF defocusing to beam."""
         ref = beam.ref
-        charge = ref.species.charge    # integer charge state (e.g. +1 or -1)
+        charge = self.force_charge(ref.species)    # integer charge state (e.g. +1 or -1)
         mass = ref.species.mass        # MeV/c^2
         # Effective values include per-seed cavity errors (voltage_rel,
         # phase_offset, frequency_offset).  All physics below uses them.
-        self._entry_phi_s = float(ref.phi_s)
+        self._entry_phi_s = self._clock(ref)
         eff_V = self.effective_voltage
         eff_phase = self._operating_phase(ref)
         eff_freq = self.effective_frequency
@@ -215,7 +255,7 @@ class RFGap(ThinKickElement, Misalignment, FieldError):
              which is ①⁻¹.)
         """
         ref = beam.ref                       # EXIT state
-        charge = ref.species.charge
+        charge = self.force_charge(ref.species)
         mass = ref.species.mass
         eff_V = self.effective_voltage
         eff_phase = self._operating_phase(ref_entry)   # the entrance clock
@@ -272,8 +312,8 @@ class RFGap(ThinKickElement, Misalignment, FieldError):
     def advance_ref(self, ref) -> None:
         """Update reference energy and frequency for envelope/matrix tracking."""
         keep_clock = self._keeps_clock(ref)
-        charge = ref.species.charge
-        self._entry_phi_s = float(ref.phi_s)
+        charge = self.force_charge(ref.species)
+        self._entry_phi_s = self._clock(ref)
         phi_s_rad = self._operating_phase(ref) * np.pi / 180.0
         dW_sync = charge * self.effective_voltage * self.ttf * np.cos(phi_s_rad)
         ref.w_kin += dW_sync
@@ -289,7 +329,7 @@ class RFGap(ThinKickElement, Misalignment, FieldError):
         """
         keep_clock = self._keeps_clock(ref)
         M = np.eye(6)
-        charge = ref.species.charge
+        charge = self.force_charge(ref.species)
         mass = ref.species.mass
         eff_V = self.effective_voltage
         eff_phase = self._operating_phase(ref)
