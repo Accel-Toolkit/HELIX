@@ -105,6 +105,10 @@ class ScanPoint:
     in_pool: bool = False           # set by run_scan_points when a point of
     #                                 the run has surrogates: the point runs in
     #                                 a worker process, whose registry it sets
+    # --- each particle's own momentum (linac_gen.core.momentum): the push the point runs with, resolved where it
+    #     is made (build_scan_point: --one-matrix, the project's key, the process setting) and applied by the
+    #     worker for this point only -- a batch of projects keeps each its own ---
+    per_particle_momentum: bool = field(default_factory=lambda: _momentum_now())
 
 
 def _parse_lattice_for_scan(path: str, beam_config=None):
@@ -222,7 +226,21 @@ def _loss_metrics(res, cfg) -> dict:
     }
 
 
+def _momentum_now() -> bool:
+    from linac_gen.core import momentum
+    return momentum.enabled()
+
+
 def _run_one_point_worker(point: ScanPoint) -> dict:
+    """:func:`_run_one_point_worker_body` with the point's own push (``per_particle_momentum``) for this point
+    only; the process's setting and environment are put back afterwards (a pool worker runs many points, the GUI
+    may run them in its own process)."""
+    from linac_gen.core import momentum
+    with momentum.setting(bool(getattr(point, "per_particle_momentum", momentum.enabled()))):
+        return _run_one_point_worker_body(point)
+
+
+def _run_one_point_worker_body(point: ScanPoint) -> dict:
     """Sub-process entry point.  Rebuilds everything from serialisable inputs.
 
     Returns a dict with end-of-lattice scalars + timing.  We serialise

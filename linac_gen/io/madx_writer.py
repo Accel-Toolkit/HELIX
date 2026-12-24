@@ -54,7 +54,7 @@ from pathlib import Path
 import numpy as np
 
 from linac_gen.core.lattice import Lattice
-from linac_gen.core.particle import PROTON
+from linac_gen.core.particle import ELECTRON, PROTON
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.elements.aperture import Aperture
 from linac_gen.elements.base import FieldMapElement
@@ -170,6 +170,8 @@ def _beam_line(ref: ReferenceParticle) -> str:
     name = (getattr(sp, "name", "") or "").lower()
     if name == "proton" or (sp.charge == 1 and abs(sp.mass - PROTON.mass) < 1e-6):
         return f"BEAM, particle=proton, energy={_fmt(total_GeV)};"
+    if name == "electron" or (sp.charge == -1 and abs(sp.mass - ELECTRON.mass) < 1e-9):
+        return f"BEAM, particle=electron, energy={_fmt(total_GeV)};"
     # H⁻, deuteron and anything else: generic ion with explicit mass/charge.
     return (f"BEAM, particle=ion, mass={_fmt(sp.mass / 1000.0)}, "
             f"charge={int(sp.charge)}, energy={_fmt(total_GeV)};")

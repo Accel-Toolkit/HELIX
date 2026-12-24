@@ -5,6 +5,10 @@ tree BEFORE the 2026-09-08 batched-probe change (commit 837d2c3), so a
 later edit to ``fitted_matrix`` / ``fitted_matrix_slice`` in any of the
 three field-map elements that moves a single bit — or leaves different
 walk state behind — fails here with the offending keys listed.
+Regenerated 2026-12-20 for the B_theta of 1-D RF electric maps
+(FieldMap._paraxial_b_theta): the 52 arrays of fm1d_rf, fm1d_rf_p1, sup1 and
+sup2 that see it moved (by up to 2.9e-4 of each array's largest entry); the
+other 286 arrays were checked bit-identical to the 2026-09 fixture.
 
 Exact equality is asserted only with ``HELIX_BASELINE_EXACT=1`` — the
 developer's check after a core-physics change, on the machine that wrote

@@ -2207,7 +2207,7 @@ def _finite_or_none(v):
                        "beam": {"type": "integer", "enum": [1, 2],
                                 "description": "TraceWin input beam (default 1)"},
                        "species": {"type": "string",
-                                   "enum": ["proton", "deuteron", "H-"],
+                                   "enum": ["proton", "deuteron", "H-", "electron"],
                                    "description": "override the particle-"
                                                   "table match"}},
         "required": ["path"]},
@@ -2229,8 +2229,9 @@ def _inspect_tracewin_ini(ctx, path: str, beam: int = 1, species=None):
     if isinstance(beam, bool) or beam not in (1, 2):
         return _refused(f"beam must be 1 or 2 (got {beam!r})")
     beam = int(beam)
-    if species is not None and species not in ("proton", "deuteron", "H-"):
-        return _refused(f"species must be one of proton, deuteron, H- "
+    from linac_gen.core.particle import SPECIES_NAMES
+    if species is not None and species not in SPECIES_NAMES:
+        return _refused(f"species must be one of {', '.join(SPECIES_NAMES)} "
                         f"(got {species!r})")
     try:
         ini = load_tracewin_ini(path)

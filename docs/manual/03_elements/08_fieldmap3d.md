@@ -6,6 +6,11 @@ the cavity / magnet has non-axisymmetric structure (asymmetric coupler,
 tilted field, real measured 3-D mapping) and the 1-D / 2-D
 cylindrical reduction is not adequate.
 
+!!! note "Multiparticle push"
+    In multiparticle runs each particle's damping and transverse kick use its own β, γ (at the step's start, where the reference's are taken), and its phase its own time of flight. See [Tracking modes → Each particle's own momentum](../02_concepts/03_tracking_modes.md#each-particles-own-momentum);
+    `--one-matrix` (CLI), `per_particle_momentum: false` (project) or the Convergence tab restores the reference's
+    matrix for every particle.
+
 ## TL;DR
 
 Same TraceWin `FIELD_MAP` card as the 1-D / 2-D variant, with

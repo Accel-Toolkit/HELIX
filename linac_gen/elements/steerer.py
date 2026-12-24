@@ -1,6 +1,7 @@
 # linac_gen/elements/steerer.py
 """Steerer (corrector) element: thin horizontal and vertical dipole kicks."""
 import numpy as np
+from linac_gen.core import momentum
 from linac_gen.elements.base import ThinKickElement
 
 _C_LIGHT = 299_792_458.0  # m/s
@@ -47,9 +48,25 @@ class Steerer(ThinKickElement):
         return (charge_sign * self.by_l / ref.brho * 1e3,
                 charge_sign * self.bx_l / ref.brho * 1e3)
 
-    def apply_kick(self, beam) -> None:
+    def _kick_each(self, beam):
+        """(alive, dx', dy') in mrad: the reference kick, or with the per-particle push
+        (``linac_gen.core.momentum``) each particle's own -- 1/Brho of its own momentum for the magnetic kind (what
+        TraceWin gives, to 1e-17 of the kick), 1/(beta c Brho) of its own for the electric.  The kick does not
+        change a particle's energy, so :meth:`inverse_kick` recomputes the same values."""
         dxp, dyp = self._kick_mrad(beam.ref)
         alive = beam.alive_mask
+        if not momentum.enabled():
+            return alive, dxp, dyp
+        ref, dW = beam.ref, beam.particles[alive, 5]
+        if self.elec:
+            beta_i, _ = momentum.beta_gamma_each(ref, dW)
+            f = (ref.bg * ref.beta) / (momentum.beta_gamma(ref, dW) * beta_i)
+        else:
+            f = momentum.ref_over_own(ref, dW)
+        return alive, dxp * f, dyp * f
+
+    def apply_kick(self, beam) -> None:
+        alive, dxp, dyp = self._kick_each(beam)
         beam.particles[alive, 1] += dxp  # mrad
         beam.particles[alive, 3] += dyp  # mrad
 
@@ -62,7 +79,6 @@ class Steerer(ThinKickElement):
         """Undo the constant kick.  brho (and β for the electric flavour)
         is identical on both sides of a zero-length static element, so
         this is an exact negation."""
-        dxp, dyp = self._kick_mrad(beam.ref)
-        alive = beam.alive_mask
+        alive, dxp, dyp = self._kick_each(beam)
         beam.particles[alive, 1] -= dxp
         beam.particles[alive, 3] -= dyp

@@ -661,8 +661,9 @@ def test_labelled_beam_statement(tmp_path):
 
 
 def test_electron_beam_keeps_its_rigidity(tmp_path):
-    """An electron lattice: magnets use the electron's own Bρ; the tracking
-    reference is a proton at that rigidity (said in a warning)."""
+    """An electron lattice: the electron is a HELIX species, so the reference
+    is the electron itself and magnets use its own Bρ with its charge sign,
+    G = sign(q)·K1·|Bρ| = -K1·Bρ (the H- convention above)."""
     from linac_gen.io.madx_parser import _brho
     text = """BEAM, PARTICLE=ELECTRON, ENERGY=10.0
 Q1: QUADRUPOLE, L=0.2, K1=1.0
@@ -672,8 +673,9 @@ TOP: LINE=(Q1)
     m_e = 0.51099906e-3
     brho_e = math.sqrt(10.0 ** 2 - m_e ** 2) * 1e9 / 2.99792458e8
     assert _brho(meta["reference"]) == pytest.approx(brho_e, rel=1e-12)
-    assert lat.elements[0].gradient == pytest.approx(brho_e, rel=1e-12)
-    assert any("not a HELIX species" in w for w in meta["warnings"])
+    assert meta["reference"].species.name == "electron"
+    assert lat.elements[0].gradient == pytest.approx(-brho_e, rel=1e-12)
+    assert not any("not a HELIX species" in w for w in meta["warnings"])
 
 
 def test_fallback_beam_only_when_file_has_no_rigidity(tmp_path):
@@ -1112,8 +1114,10 @@ TOP: LINE=(LC, Q1)
     q1 = _elems(lat, "Quadrupole")[0]
     m_e = 0.51099906                                   # MeV
     pc = math.sqrt(1100.0 ** 2 - m_e ** 2)
-    assert q1.gradient == pytest.approx(pc * 1e6 / 2.99792458e8, rel=1e-12)
-    assert any("substituted BEAM species" in w for w in meta["warnings"])
+    # the electron's own momentum after the cavity, with its charge sign (G = -K1·Bρ)
+    assert meta["reference"].species.name == "electron"
+    assert q1.gradient == pytest.approx(-pc * 1e6 / 2.99792458e8, rel=1e-12)
+    assert not any("substituted BEAM species" in w for w in meta["warnings"])
 
 
 def test_beam_derived_attribute_reference(tmp_path):

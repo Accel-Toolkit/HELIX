@@ -5,6 +5,7 @@ from linac_gen.elements.base import TransferMapElement
 from linac_gen.elements.mixins import Misalignment, FieldError
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.core.beam import Beam, transport_alive
+from linac_gen.core import momentum
 
 
 def _transverse_rotation(theta_rad: float) -> np.ndarray:
@@ -133,8 +134,67 @@ class Quadrupole(TransferMapElement, Misalignment, FieldError):
         # No-op when all of g3..g6 are zero (the common case).
         self._apply_higher_multipole_kick(beam, ds_slice=L, fraction=0.5)
         M = self.transfer_matrix(beam.ref, ds=L)
-        transport_alive(beam, M)
+        if momentum.enabled():
+            self._transport_each_momentum(beam, M, L)
+        else:
+            transport_alive(beam, M)
         self._apply_higher_multipole_kick(beam, ds_slice=L, fraction=0.5)
+
+    def untrack_each_momentum(self, beam: Beam, ref: ReferenceParticle, L_mm: float) -> bool:
+        """Exact inverse of the per-particle body over ``L_mm`` (the backtracker's undo of a slice), with the
+        reference ``ref`` the body was pushed with.  False, doing nothing, when the per-particle push is off or
+        the slice is a pipe (the caller then inverts the matrix)."""
+        if not momentum.enabled() or L_mm * 1e-3 == 0.0:
+            return False
+        saved = beam.ref
+        beam.ref = ref
+        try:
+            self._transport_each_momentum(beam, None, -L_mm)
+        finally:
+            beam.ref = saved
+        return True
+
+    def _transport_each_momentum(self, beam: Beam, M, L_mm: float) -> None:
+        """The magnet body with each particle's own momentum (``linac_gen.core.momentum``): in the magnet frame
+        (the skew rotation around it, as in :meth:`transfer_matrix`) a particle of momentum p is focused by
+        ``k1 * p_ref / p``, and its phase moves by its own time of flight along its own path.  A particle at the
+        reference energy on the axis gets the matrix push to rounding.  No gradient: a drift (``push_drift``), as
+        TraceWin takes a QUAD whose G is 0.  A negative ``L_mm`` is the exact undo.  (``M`` is not used.)"""
+        ref = beam.ref
+        eff_G = self.effective_gradient
+        L_m = L_mm * 1e-3
+        if L_m == 0.0:
+            return
+        if eff_G == 0.0:
+            momentum.push_drift(beam, L_mm)
+            return
+        alive = ~beam.lost
+        P = beam.particles[alive]
+        if P.shape[0] == 0:
+            return
+        charge_sign = 1 if ref.species.charge > 0 else -1
+        k1 = charge_sign * eff_G / ref.brho
+        k = k1 * momentum.ref_over_own(ref, P[:, 5])
+        out = np.empty_like(P)
+        T = P[:, :4]
+        if self.skew_angle != 0.0:
+            theta = math.radians(self.skew_angle)
+            T = T @ _transverse_rotation(-theta)[:4, :4].T
+        # the phase: each particle's own time of flight along its own path, the mean x'^2 + y'^2 of the lens in
+        # closed form (in the magnet frame; a rotation leaves it unchanged) -- exact for any slicing, and the same
+        # from the exit with the negative length, so the backtracker's undo is exact
+        a = 1e-6 * (momentum.thick_lens_mean_slope2(T[:, 0], T[:, 1], k, L_m)
+                    + momentum.thick_lens_mean_slope2(T[:, 2], T[:, 3], -k, L_m))
+        x, xp = momentum.thick_lens(T[:, 0], T[:, 1], k, L_m)
+        y, yp = momentum.thick_lens(T[:, 2], T[:, 3], -k, L_m)
+        T = np.column_stack((x, xp, y, yp))
+        if self.skew_angle != 0.0:
+            T = T @ _transverse_rotation(theta)[:4, :4].T
+        out[:, :4] = T
+        # S - L = (1/2) * integral of x'^2 + y'^2: second order, so it adds up exactly over any slicing
+        out[:, 4] = P[:, 4] + momentum.phase_slip_deg(ref, P[:, 5], L_mm, extra_path_mm=0.5 * a * L_mm)
+        out[:, 5] = P[:, 5]
+        beam.particles[alive] = out
 
     def _apply_higher_multipole_kick(self, beam: Beam,
                                       ds_slice: float, fraction: float) -> None:

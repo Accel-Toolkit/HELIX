@@ -19,7 +19,10 @@ from scripts.halo_testbed import run_testbed  # noqa: E402
 
 CFG = dict(n=2000, grid=24, step1=50, step2=20, mismatch=1.4, seed=0)
 
-out = run_testbed(**CFG)
+from linac_gen.core import momentum  # noqa: E402
+
+with momentum.setting(False):          # the pin is of the one-matrix push
+    out = run_testbed(**CFG)
 fix = Path(__file__).parent / "fixtures" / "halo_testbed_baseline.npz"
 fix.parent.mkdir(exist_ok=True)
 np.savez_compressed(

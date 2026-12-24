@@ -5,6 +5,11 @@ in the other.  The workhorse focusing element of any linac:
 alternating QF / QD pairs (a FODO cell) hold the beam together while
 it accelerates.
 
+!!! note "Multiparticle push"
+    In multiparticle runs each particle is focused by its own k·p_ref/p (a thick lens per particle); the matrix below is the reference's, which envelope runs and matching use. See [Tracking modes → Each particle's own momentum](../02_concepts/03_tracking_modes.md#each-particles-own-momentum);
+    `--one-matrix` (CLI), `per_particle_momentum: false` (project) or the Convergence tab restores the reference's
+    matrix for every particle.
+
 ## TL;DR (TraceWin users)
 
 | | TraceWin | HELIX |
@@ -137,6 +142,18 @@ matrix transport and half after (split-operator, symplectic to
 second order).  The element's total g3..g6 content is spread
 uniformly across the substeps, so the integrated kick over the full
 magnet equals the design value.
+
+HELIX's g3..g6 are MAD-X's (the field's derivatives: B_y = g3·x²/2 for
+a sextupole).  TraceWin's G3..G6 are plain coefficients
+(B_y + iB_x = G_n·(x + iy)^(n−1)), so the reader takes
+g_n = (n−1)!·G_n — ×2, ×6, ×24, ×120 — and the writer divides back
+(TraceWin manual, *Gradient definition*).  With a good-field radius
+GFR ≠ 0 the card holds relative components u_n in units of 10⁻⁴ of
+the main field at GFR: G_n = u_n·10⁻⁴·G/GFR^(n−2).  Both checked
+against TraceWin's own particles through one QUAD; TraceWin's
+multipole kicks come out 0.38 % larger than G_n·L in every case, which
+HELIX does not reproduce.  TraceWin applies them as one kick at the
+quadrupole's middle; HELIX spreads them over its slices.
 
 ### Skew quadrupoles
 

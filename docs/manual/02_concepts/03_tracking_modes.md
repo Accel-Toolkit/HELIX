@@ -90,9 +90,68 @@ or the bunch-train phase fold need its sub-steps
 drift are located exactly on the particle's straight line).
 
 Without space charge, MP tracking is exact for its element class
-(matrix elements: linear; 1-D/2-D field maps: first-order midpoint
-kick-drift; 3-D field maps: KD or DKD, selectable — only DKD is
-symplectic).
+(magnets: each particle with its own momentum, see below; 1-D/2-D field
+maps: first-order midpoint kick-drift; 3-D field maps: KD or DKD,
+selectable — only DKD is symplectic).
+
+#### Each particle's own momentum
+
+By default the multiparticle push gives every particle its own momentum,
+as TraceWin's PARTRAN does:
+
+| Element | Per-particle push |
+|---|---|
+| Quadrupole | thick lens with k·p_ref/p; the phase from the particle's own time of flight and its path (second order in the slopes) |
+| Dipole body (field index 0) | each particle on its own circle, radius ρ·(p/p_ref)/(1+field error), between the radial faces; the phase from its own path and speed |
+| Solenoid | the hard-edge matrix with the particle's own k; the phase from its own speed along the axis (TraceWin leaves out the helix's longer path) |
+| Corrector, multipole kicks | the kick × p_ref/p (electric correctors: × β_ref p_ref / (β p)) |
+| Drift | the phase from the particle's own time of flight along its straight path, L·√(1+x′²+y′²)/β |
+| Field maps (1-D, superposed, 3-D) | the particle's own β, γ in the damping (at the start of each step) and the transverse kick; its own time of flight for the phase |
+
+A particle at the reference energy on the axis gets the push of the
+reference.  Edges (EDGE) stay linear, as in TraceWin; a combined-function
+dipole (field index ≠ 0) keeps one matrix and says so once.  Checked
+particle by particle against TraceWin's own particles through one element of
+each kind (quadrupole, dipole, solenoid, corrector, drift: below 0.001 µm,
+0.001 µrad and 3·10⁻⁴ deg).
+
+The other choice, **one matrix** — the reference's matrix, and β, γ, for
+every particle, as HELIX did before — reproduces earlier results bit for
+bit: `--one-matrix` on the command line (every linac subcommand, `match`
+included), `per_particle_momentum: false` in a project's convergence
+settings, the *Multiparticle push* box of the Convergence tab, or
+`LINAC_GEN_PER_PARTICLE_MOMENTUM=0` in the environment.  `--one-matrix`
+wins over the project; a project without the key gets the setting HELIX
+started with.  In a batch or a scan each job runs with its own project's
+push.  The box is locked while a run is going.
+
+Analytic transfer matrices (quadrupoles, dipoles, solenoids, drifts) and the
+differentiable (torch) tracker are linear and do not depend on the setting.
+A field map's matrix is built from pushed probe particles, so envelope runs,
+matching and ORM/LOCO follow the setting there: the matrices move by at most
+10⁻⁷ of their entries in the test maps.  The envelope's centroid also takes
+the per-particle corrector and multipole kicks.  Surrogate weights of an
+accelerating 1-D or superposed map record the push they were trained with;
+weights trained before the setting existed count as one-matrix weights.
+
+A DC beam's phases now move with each particle's time of flight upstream of
+the buncher (a sloped particle arrives later), and nothing folds them back;
+TraceWin's DC beams reach an RFQ with phases well beyond ±180° the same way.
+A particle that arrives after +180° is captured one RF period over; fold the
+phases (periodic phase) to see the bunch itself.
+
+In a field map the damping of the slopes, p_in/p_out of each particle, is
+taken with the particle's β, γ at the start of each step: the step error is
+then ε²/(2γ²) with ε = dW/(β²γm), 10⁻⁶ of the slope for electrons gaining
+3 MeV over 150 mm at 0.25 mm steps.  Through a travelling-wave electron
+structure HELIX equals an independent Lorentz-force integrator to 0.06 µm
+per particle, and TraceWin at a converged step to 0.21 µm, with the same
+normalised emittance.
+
+The difference grows with the momentum spread, the β function at the
+magnets and their strength (for a quadrupole, as K1L·β·dp/p squared): in a
+low-energy proton line with dp/p of a few 10⁻³ it is below 0.25 % of an
+emittance per quadrupole, in a compressed electron beam with 2 % dp/p and β of 300 m it is tens of percent.
 
 **Pros**:
 

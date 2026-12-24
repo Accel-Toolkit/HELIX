@@ -452,7 +452,9 @@ def _sc_kick_matrix_2d_dc(
     k_y = factor / b_m
     mc2_J = mass_MeV * 1e6 * E_CHARGE
     ds_m = ds_mm * 1e-3
-    pre = q_abs * ds_m / (beta * beta * gamma * mc2_J)
+    # 1/γ²: the beam's own magnetic force cancels β² of the electric one (as in
+    # pic_solver.kick_continuous_2d); 6e-5 at a 30 keV H⁻ LEBT, decisive for electrons
+    pre = q_abs * ds_m / (beta * beta * gamma ** 3 * mc2_J)
     # x'[rad] = pre · k_x · x[m]; converting positions and angles to mm/mrad
     # preserves the numerical value (1 rad/m ≡ 1 mrad/mm).
     M_sc[1, 0] = pre * k_x

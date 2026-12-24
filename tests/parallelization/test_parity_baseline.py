@@ -32,12 +32,15 @@ def _fodo_cfg():
 
 
 def _run_reference():
-    """Produce the canonical end-of-lattice MP result used for parity checks."""
+    """Produce the canonical end-of-lattice MP result used for parity checks (the one-matrix push, which the golden
+    numbers were taken with; the per-particle push's thread parity is pinned in tests/elements)."""
+    from linac_gen.core import momentum
     lattice, _ = parse_tracewin("examples/fodo_cell.dat")
     cfg = _fodo_cfg()
     beam = create_beam(cfg, seed=42)
     sc = SpaceChargeConfig(nx=48, ny=48, nz=48, grid_extent=5.0)
-    return Simulation(lattice, beam, space_charge=sc).run()
+    with momentum.setting(False):
+        return Simulation(lattice, beam, space_charge=sc).run()
 
 
 # --- Golden numbers captured on feat/interphase-and-sc-fixes (commit e23922c)

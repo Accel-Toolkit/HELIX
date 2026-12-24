@@ -638,8 +638,7 @@ def load_surrogate(dir_path: str | Path, *,
     # weights silently.
     if meta.species_mass_mev > 0 and meta.species_name:
         from linac_gen.core import particle as _pt
-        table = {p.name: p.mass
-                 for p in (_pt.PROTON, _pt.H_MINUS, _pt.DEUTERON)}
+        table = {p.name: p.mass for p in _pt.SPECIES_BY_NAME.values()}
         cur = table.get(meta.species_name)
         if cur is None:
             # Outside the kinematics table the mass cannot be checked

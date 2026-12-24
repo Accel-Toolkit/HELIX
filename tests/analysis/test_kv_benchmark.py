@@ -77,10 +77,11 @@ def _envelope_ode(ref, current_mA):
     mc2_J = ref.species.mass * 1e6 * _E_CHARGE
     q = abs(ref.species.charge) * _E_CHARGE
     I = abs(current_mA) * 1e-3
-    # Single-particle: x'' = pre·k_x·x with pre = q/(β²γ·mc²)·(per ds),
+    # Single-particle: x'' = pre·k_x·x with pre = q/(β²γ³·mc²)·(per ds)
+    # (the beam's own magnetic field takes 1/γ² off the electric push),
     # k_x = I/(π ε0 v (a+b) a), a = 2σx — rms envelope picks up
-    # C/(4(σx+σy)) with C = q·I/(π ε0 β³ γ m c³).
-    C = q * I / (math.pi * _EPS0 * beta ** 3 * gamma * mc2_J * _C)
+    # C/(4(σx+σy)) with C = q·I/(π ε0 β³ γ³ m c³).
+    C = q * I / (math.pi * _EPS0 * beta ** 3 * gamma ** 3 * mc2_J * _C)
 
     def f(s, y):
         sx, sxp, sy, syp = y

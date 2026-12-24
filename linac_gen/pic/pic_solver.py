@@ -273,15 +273,19 @@ def kick_continuous_2d(beam, ds_mm: float) -> None:
     k_x = factor / a_m                                  # [V/m per m of x]
     k_y = factor / b_m
 
-    # Convert E-field → x' kick:
-    #   Δx'[rad] = (q·E·Δs) / (β²γ · m₀c²[J])
+    # Convert E-field → x' kick.  The beam's current carries a magnetic
+    # field B = βE/c whose force, −qβcB, cancels β² of the electric one: the
+    # net transverse force is qE/γ² (the 3-D PIC's rest-frame solve has the
+    # same factor; the ring's DC kernels too).  At an H⁻ LEBT's 30 keV this
+    # is 6e-5; for electrons it is everything (γ² = 100 at 4.6 MeV):
+    #   Δx'[rad] = (q·E·Δs) / (β²γ³ · m₀c²[J])
     # In our mm/mrad convention, x[mm]×1e-3 → m, then Δx'[rad] = Δx' = ...;
     # since 1 rad == 1 mrad numerically after unit cancellation (both sides
     # scaled by 1e-3), we write the formula with positions in metres and
     # obtain Δx' directly in rad == mrad.
     mc2_J = mass_MeV * 1e6 * E_CHARGE                   # rest energy in J
     ds_m = ds_mm * 1e-3
-    pre  = q_abs * ds_m / (beta * beta * gamma * mc2_J)  # rad per V/m per m-of-r
+    pre  = q_abs * ds_m / (beta * beta * gamma ** 3 * mc2_J)  # rad per V/m per m-of-r (1/γ²: magnetic force)
     # Kick per particle:
     #   Δx'[rad] = pre · E_x[V/m] = pre · k_x · x[m]
     alive_idx = np.where(alive)[0]
@@ -454,7 +458,7 @@ def _kick_continuous_2d_tilted(beam, ds_mm: float, xs, ys,
     k_v = factor / b_m
     mc2_J = mass_MeV * 1e6 * E_CHARGE
     ds_m = ds_mm * 1e-3
-    pre = q_abs * ds_m / (beta * beta * gamma * mc2_J)
+    pre = q_abs * ds_m / (beta * beta * gamma ** 3 * mc2_J)   # 1/γ²: the beam's magnetic force (kick_continuous_2d)
 
     xr = xs - cx
     yr = ys - cy
@@ -514,7 +518,7 @@ def kick_continuous_2d_gauss(beam, ds_mm: float) -> None:
 
     mc2_J = mass_MeV * 1e6 * E_CHARGE
     ds_m = ds_mm * 1e-3
-    pre = q_abs * ds_m / (beta * beta * gamma * mc2_J)
+    pre = q_abs * ds_m / (beta * beta * gamma ** 3 * mc2_J)   # 1/γ²: the beam's magnetic force (kick_continuous_2d)
     beam.particles[alive_idx, 1] += (pre * Ex) * 1e3
     beam.particles[alive_idx, 3] += (pre * Ey) * 1e3
 
@@ -662,7 +666,7 @@ def kick_continuous_2d_pic(beam, ds_mm: float, *,
 
     mc2_J = mass_MeV * 1e6 * E_CHARGE
     ds_m = ds_mm * 1e-3
-    pre = q_abs * ds_m / (beta * beta * gamma * mc2_J)
+    pre = q_abs * ds_m / (beta * beta * gamma ** 3 * mc2_J)   # 1/γ²: the beam's magnetic force (kick_continuous_2d)
     beam.particles[alive_idx, 1] += (pre * Ex_p) * 1e3
     beam.particles[alive_idx, 3] += (pre * Ey_p) * 1e3
 

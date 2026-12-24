@@ -458,11 +458,12 @@ class Foil(ThinKickElement):
         return (s10 * scale * z_scale, s01 * scale * z_scale)
 
     def stripping_fractions(self, beam_or_ref, thickness_ug_cm2=None):
-        """``(f_p, f_H0, f_Hminus)`` of a negative-ion beam after the foil
-        (two-step model; a positive species returns ``(1, 0, 0)``).
+        """``(f_p, f_H0, f_Hminus)`` of an H- beam after the foil
+        (two-step model; any other species -- protons, deuterons, electrons,
+        which have nothing to strip -- returns ``(1, 0, 0)``).
         ``thickness_ug_cm2`` overrides the element's thickness (curves)."""
         ref = self._ref_of(beam_or_ref)
-        if ref.species.charge >= 0:
+        if ref.species.name != "H-":
             return (1.0, 0.0, 0.0)
         x = self.thickness_ug_cm2 if thickness_ug_cm2 is None else float(thickness_ug_cm2)
         if x <= 0.0:
@@ -798,7 +799,7 @@ class Foil(ThinKickElement):
             beam.particles[hit, 5] -= losses
 
         if (getattr(self, "strip_model", "off") == "two_step"
-                and beam.ref.species.charge < 0):
+                and beam.ref.species.name == "H-"):            # an electron is negative too
             f_p, f_h0, _f_hm = self.stripping_fractions(beam.ref)
             u = rng.uniform(0.0, 1.0, size=n_hit)
             ids = np.flatnonzero(hit)

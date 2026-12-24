@@ -108,7 +108,7 @@ from typing import Iterable, Optional
 
 from linac_gen.core.config import BeamConfig
 from linac_gen.core.constants import C_LIGHT
-from linac_gen.core.particle import DEUTERON, H_MINUS, PROTON, Particle
+from linac_gen.core.particle import PROTON, SPECIES_BY_NAME, SPECIES_NAMES, Particle
 from linac_gen.core.reference import ReferenceParticle
 
 __all__ = [
@@ -214,10 +214,14 @@ _FIELD_BY_SLOT = {(f.fmt, f.offset): f for f in FIELDS if f.fmt != "s"}
 _BEAM_SLOTS = ("nbr_part", "particle_index", "freq", "current", "energy",
                "etnx", "etny", "eps_z", "alpx", "betx", "alpy", "bety",
                "alpz", "betz")
-_HELIX_SPECIES: tuple[tuple[str, Particle], ...] = (
-    ("proton", PROTON), ("deuteron", DEUTERON), ("H-", H_MINUS),
-)
+_HELIX_SPECIES: tuple[tuple[str, Particle], ...] = tuple(SPECIES_BY_NAME.items())
 _SPECIES_MASS_TOL_MEV = 0.5
+
+
+def _mass_tolerance(p: Particle) -> float:
+    """0.5 MeV for the hadrons; 0.1 % of the rest mass for lighter species
+    (0.5 keV for the electron, whose whole mass is about 0.5 MeV)."""
+    return min(_SPECIES_MASS_TOL_MEV, 1e-3 * p.mass)
 
 
 @dataclass(frozen=True)
@@ -403,19 +407,19 @@ def species_for(record: Optional[ParticleRecord]) -> tuple[Optional[str], Option
     """Map a particle-table row to a HELIX species name.
 
     Returns ``(species, warning)``: ``species`` is ``"proton"``,
-    ``"deuteron"`` or ``"H-"`` when the row's charge and rest mass match
-    one of them (mass within 0.5 MeV), else ``None`` with a warning that
-    names the row.
+    ``"deuteron"``, ``"H-"`` or ``"electron"`` when the row's charge and rest
+    mass match one of them (mass within 0.5 MeV, within 0.1 % for the
+    electron), else ``None`` with a warning that names the row.
     """
     if record is None:
         return None, "the beam's particle index points outside the particle table"
     for name, p in _HELIX_SPECIES:
-        if record.charge == p.charge and abs(record.mass_MeV - p.mass) < _SPECIES_MASS_TOL_MEV:
+        if record.charge == p.charge and abs(record.mass_MeV - p.mass) < _mass_tolerance(p):
             return name, None
     return None, (
         f"particle row {record.index} {record.name!r} ({record.mass_MeV:.3f} "
-        f"MeV, q = {record.charge:+d}) has no HELIX species (proton, "
-        f"deuteron, H-)")
+        f"MeV, q = {record.charge:+d}) has no HELIX species "
+        f"({', '.join(SPECIES_NAMES)})")
 
 
 def _resolve_species(ini: TraceWinIni, beam: int, species: Optional[str],
@@ -425,7 +429,7 @@ def _resolve_species(ini: TraceWinIni, beam: int, species: Optional[str],
     if species is not None:
         if species not in dict(_HELIX_SPECIES):
             raise ValueError(
-                f"species must be one of proton, deuteron, H- (got {species!r})")
+                f"species must be one of {', '.join(SPECIES_NAMES)} (got {species!r})")
         if found is not None and found != species:
             warnings.append(
                 f"species {species!r} requested; the .ini particle row is "

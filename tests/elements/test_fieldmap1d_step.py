@@ -1,11 +1,14 @@
 """The particle part of a 1-D on-axis field-map slice (FieldMap.track_rk4,
 geometry 1) runs in the compiled kernel (linac_gen._fieldmap_kernels
 .fm1d_step) and must give the numpy code's particles BIT FOR BIT (raw bits),
-at any thread count: electric channels (where the adiabatic damping and the
-phase slip are not trivial), static and RF magnetic channels, several
+at any thread count: static electric channels (where the adiabatic damping
+and the phase slip are not trivial), static and RF magnetic channels, several
 channels at once, particles at r = 0 and at r = 1e-12 exactly, lost and
 non-finite particles, a frequency jump, p_flag = 1.  Maps with any channel
-that is not geometry 1 keep the numpy code."""
+that is not geometry 1 keep the numpy code, and so do maps with an RF
+electric channel: their B_theta (FieldMap._paraxial_b_theta, 2026-12-20) is
+not in the kernel, so the kernel tests below use static electric fields and
+check that the kernel really ran."""
 from __future__ import annotations
 
 import numpy as np
@@ -48,13 +51,28 @@ def _map(channels, L=240.0, freq=162.5):
     return fd
 
 
-MAPS = {
-    "rf_electric": ([(Channel.RF_E, 6.0, "cos")], 162.5),
+MAPS = {                                         # the maps the kernel runs
+    "static_electric": ([(Channel.STAT_E, 6.0, "cos")], 162.5),
     "static_magnetic": ([(Channel.STAT_B, 0.6, "gauss")], 0.0),
     "rf_magnetic": ([(Channel.RF_B, 0.05, "cos")], 162.5),
-    "electric_and_solenoid": ([(Channel.RF_E, 4.0, "cos"),
+    "electric_and_solenoid": ([(Channel.STAT_E, 4.0, "cos"),
                                (Channel.STAT_B, 0.4, "gauss")], 162.5),
 }
+NUMPY_ONLY = {                                   # RF electric: B_theta is numpy-only
+    "rf_electric": ([(Channel.RF_E, 6.0, "cos")], 162.5),
+    "rf_electric_and_solenoid": ([(Channel.RF_E, 4.0, "cos"),
+                                  (Channel.STAT_B, 0.4, "gauss")], 162.5),
+}
+
+
+def _spy(monkeypatch):
+    """Count the kernel's calls (the kernel-vs-numpy tests must not compare
+    numpy with numpy)."""
+    calls = []
+    real = fm_mod._fm1d_kernel if fm_mod._fm1d_kernel is not None else KERNEL
+    monkeypatch.setattr(fm_mod, "_fm1d_kernel",
+                        lambda *a, **k: (calls.append(1), real(*a, **k))[1])
+    return calls
 
 
 def _beam(n=4000, seed=5, species=PROTON, w=2.1, freq=162.5):
@@ -97,16 +115,19 @@ def test_kernel_slices_equal_numpy(name, p_flag, n, team, monkeypatch):
     if team == "whole":
         monkeypatch.setattr(fm_mod, "_fm1d_kernel",
                             functools.partial(KERNEL, team_particles=0))
+    calls = _spy(monkeypatch)
     channels, freq = MAPS[name]
     kw = dict(scale=1.0, phase=-30.0, frequency=freq, n_steps=60, p_flag=p_flag)
     with kept_thread_setting():
         ref_parts, ref_w = _run(kw, _map(channels, freq=freq), _beam(n=n),
                                 False, monkeypatch)
+        assert not calls
         for t in THREADS:
             parts, w = _run(kw, _map(channels, freq=freq), _beam(n=n), True,
                             monkeypatch, threads=t)
             assert np.array_equal(_bits(parts), _bits(ref_parts)), (name, t)
             assert w == ref_w
+        assert len(calls) == 60 * len(THREADS)
 
 
 @needs_kernel
@@ -116,6 +137,7 @@ def test_envelope_matrices_equal_numpy(name, monkeypatch):
     track_rk4 (fitted_matrix over the element, fitted_matrix_slice per
     slice; a magnetic-only map is refined to 0.2 mm steps)."""
     channels, freq = MAPS[name]
+    calls = _spy(monkeypatch)
     out = {}
     for kernel in (False, True):
         monkeypatch.setenv("LINAC_GEN_FIELDMAP1D_KERNEL", "1" if kernel else "0")
@@ -127,6 +149,7 @@ def test_envelope_matrices_equal_numpy(name, monkeypatch):
         elem._step_idx = 0
         slices = [elem.fitted_matrix_slice(ref.copy(), 12.0) for _ in range(5)]
         out[kernel] = (whole, slices)
+    assert calls                                 # the kernel ran for kernel=True
     assert np.array_equal(_bits(out[True][0]), _bits(out[False][0]))
     for a, b in zip(out[True][1], out[False][1]):
         assert np.array_equal(_bits(a), _bits(b))
@@ -136,13 +159,17 @@ def test_envelope_matrices_equal_numpy(name, monkeypatch):
 def test_damping_and_slip_are_exercised(monkeypatch):
     """With an electric channel the damping factor and the phase slip are
     not 1 and 0, so their order matters -- and still the bits agree."""
-    channels, freq = MAPS["rf_electric"]
+    channels, freq = MAPS["static_electric"]
     kw = dict(scale=1.0, phase=-25.0, frequency=freq, n_steps=40)
+    calls = _spy(monkeypatch)
     before = _beam().particles.copy()
     parts, _ = _run(kw, _map(channels, freq=freq), _beam(), True, monkeypatch)
+    assert len(calls) == 40
     alive = ~_beam().lost
-    assert not np.array_equal(parts[alive, 5], before[alive, 5])   # energy kicks
-    assert not np.array_equal(parts[alive, 1], before[alive, 1])
+    # a static field gives every particle the reference's gain (column 5 stays);
+    # the damping (x') and the slip (phase) still act
+    assert not np.array_equal(parts[alive, 4], before[alive, 4])   # phase slip
+    assert not np.array_equal(parts[alive, 1], before[alive, 1])   # damping
     assert np.array_equal(parts[~alive], before[~alive])           # lost: untouched
 
 
@@ -156,9 +183,11 @@ def test_frequency_jump_and_hminus(monkeypatch):
     with kept_thread_setting():
         a, _ = _run(kw, _map(channels, freq=325.0),
                     _beam(species=H_MINUS, w=10.0, freq=162.5), False, monkeypatch)
+        calls = _spy(monkeypatch)
         b, _ = _run(kw, _map(channels, freq=325.0),
                     _beam(species=H_MINUS, w=10.0, freq=162.5), True, monkeypatch,
                     threads=4)
+    assert calls
     assert np.array_equal(_bits(a), _bits(b))
 
 
@@ -174,17 +203,22 @@ def test_non_finite_particles_match(monkeypatch):
         b.particles[52, 1] = -np.inf
         return b
     a, _ = _run(kw, _map(channels, freq=freq), beam(), False, monkeypatch)
+    calls = _spy(monkeypatch)
     b, _ = _run(kw, _map(channels, freq=freq), beam(), True, monkeypatch)
+    assert calls
     assert np.array_equal(_bits(a), _bits(b))
 
 
 @needs_kernel
 def test_kernel_is_used_only_for_all_geometry_1_maps(monkeypatch):
-    calls = []
-    real = KERNEL
-    monkeypatch.setattr(fm_mod, "_fm1d_kernel",
-                        lambda *a, **k: (calls.append(1), real(*a, **k))[1])
-    channels, freq = MAPS["rf_electric"]
+    """... and none with an RF electric channel (B_theta is numpy-only)."""
+    calls = _spy(monkeypatch)
+    for name in NUMPY_ONLY:
+        channels, freq = NUMPY_ONLY[name]
+        kw = dict(scale=1.0, phase=0.0, frequency=freq, n_steps=10)
+        _run(kw, _map(channels, freq=freq), _beam(n=200), True, monkeypatch)
+        assert not calls, name
+    channels, freq = MAPS["static_electric"]
     kw = dict(scale=1.0, phase=0.0, frequency=freq, n_steps=10)
     _run(kw, _map(channels, freq=freq), _beam(n=200), True, monkeypatch)
     assert len(calls) == 10

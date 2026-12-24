@@ -152,7 +152,10 @@ def test_differentiable_step_tracker_matches_the_tracker():
     beam = _beam(n=200, current=12.0, seed=7)
     x0 = beam.particles.copy()
     beam_np = copy.deepcopy(beam)
-    Simulation(lattice(), beam_np, space_charge=SC_ADAPTIVE).run()
+    # the torch tracker is the linear one-matrix push (torch_step_tracker): the numpy tracker with the same push
+    from linac_gen.core import momentum
+    with momentum.setting(False):
+        Simulation(lattice(), beam_np, space_charge=SC_ADAPTIVE).run()
     assert beam_np.n_alive == beam.n_particles
     macro = (beam.current * 1e-3) / (beam.bunch_frequency * 1e6) / beam.n_particles
     out = track_beam_torch_stepwise(lattice(), _ref(), x0, sc_cfg=SC_ADAPTIVE,

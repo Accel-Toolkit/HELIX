@@ -93,7 +93,7 @@ from pathlib import Path
 
 from linac_gen.core.constants import C_LIGHT
 from linac_gen.core.lattice import Lattice
-from linac_gen.core.particle import DEUTERON, H_MINUS, PROTON
+from linac_gen.core.particle import DEUTERON, ELECTRON, H_MINUS, PROTON, SPECIES_BY_NAME
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.elements.dipole import Dipole
 from linac_gen.elements.drift import Drift
@@ -885,6 +885,8 @@ def _species_from_name(name: str):
         return DEUTERON
     if n in ("h-", "hminus", "h_minus", "ion"):
         return H_MINUS
+    if n in ("electron", "e-"):
+        return ELECTRON
     return None        # caller emits a warning and falls back to PROTON
 
 
@@ -899,8 +901,9 @@ def _reference_from_beam(beam_attrs: dict, frequency_MHz: float,
         mass_MeV = float(beam_attrs["mass"]) * 1000.0
         charge = int(round(float(beam_attrs.get("charge", 1))))   # MAD-X default
         best = None
-        for cand in (PROTON, DEUTERON, H_MINUS):
-            if cand.charge == charge and abs(cand.mass - mass_MeV) < 0.5:
+        for cand in SPECIES_BY_NAME.values():
+            # 0.5 MeV for the hadrons, 0.1 % of the mass for the electron
+            if cand.charge == charge and abs(cand.mass - mass_MeV) < min(0.5, 1e-3 * cand.mass):
                 best = cand
         if best is not None:
             species = best

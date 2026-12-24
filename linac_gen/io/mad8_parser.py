@@ -99,7 +99,7 @@ import re
 from pathlib import Path
 
 from linac_gen.core.lattice import Lattice
-from linac_gen.core.particle import DEUTERON, H_MINUS, PROTON
+from linac_gen.core.particle import H_MINUS, PROTON, SPECIES_BY_NAME
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.elements.dipole import Dipole
 from linac_gen.elements.drift import Drift
@@ -1157,8 +1157,9 @@ def _mad8_beam_reference(f: _Mad8File, warnings: list):
     kin = _beam_kinematics(f, warnings)
     num, q, m_mev = kin["num"], kin["charge"], kin["mass"] * 1000.0
     match = None
-    for cand in (PROTON, DEUTERON, H_MINUS):
-        if cand.charge == q and abs(cand.mass - m_mev) < 0.5:
+    for cand in SPECIES_BY_NAME.values():
+        # 0.5 MeV for the hadrons, 0.1 % of the mass for the electron
+        if cand.charge == q and abs(cand.mass - m_mev) < min(0.5, 1e-3 * cand.mass):
             match = cand
     if match is not None:
         # a HELIX species: its own mass (bit-compatible with the earlier

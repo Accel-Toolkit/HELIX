@@ -311,11 +311,11 @@ class _ScanWorker(QThread):
 
     def _run_envelope(self, lat, cfg) -> Optional[float]:
         import math as _m
-        from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+        from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
         from linac_gen.core.reference import ReferenceParticle
 
         from linac_gen.distributions.factory import reference_config
-        species_map = {"proton": PROTON, "deuteron": DEUTERON, "H-": H_MINUS}
+        species_map = SPECIES_BY_NAME
         sp = species_map.get(cfg.species, PROTON)
         start = reference_config(cfg)          # a .dst beam: the file's energy and clock
         bg = _m.sqrt(max((1 + start.energy / sp.mass) ** 2 - 1, 0.0))

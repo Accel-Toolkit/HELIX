@@ -391,8 +391,12 @@ def write_tracewin(lattice, filepath, frequency=None):
                 # Schema: L G R [Θ] [G3] [G4] [G5] [G6] [GFR]
                 required = [_fmt(elem.length), _fmt(elem.gradient),
                             _fmt(elem.aperture)]
-                trailing = [elem.skew_angle, elem.g3, elem.g4,
-                            elem.g5, elem.g6, elem.gfr]
+                # HELIX's g_n are MAD-X's; the card takes TraceWin's (n-1)!-smaller ones (relative to the gradient
+                # at GFR when it is set): tracewin_parser.helix_multipoles_to_tracewin
+                from linac_gen.io.tracewin_parser import helix_multipoles_to_tracewin
+                tw3, tw4, tw5, tw6 = helix_multipoles_to_tracewin(
+                    elem.gradient, (elem.g3, elem.g4, elem.g5, elem.g6), elem.gfr)
+                trailing = [elem.skew_angle, tw3, tw4, tw5, tw6, elem.gfr]
                 optionals = [(_fmt(v), v == 0.0) for v in trailing]
                 _emit_card(fh, "QUAD", required, optionals, elem=elem)
 

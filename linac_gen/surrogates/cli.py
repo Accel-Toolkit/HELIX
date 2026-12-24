@@ -358,7 +358,7 @@ def _cmd_run_envelope(args) -> int:
 
 # ---------------------------------------------------------------------------
 def _add_common_beam_args(p, defaults):
-    p.add_argument("--species", choices=("H-", "proton", "deuteron"), default=None,
+    p.add_argument("--species", choices=("H-", "proton", "deuteron", "electron"), default=None,
                    help="the beam's species (default: the one the weights record; a "
                         "file that records none counts as H-)")
     p.add_argument("--ref-w-kin", type=float, default=2.12,
@@ -412,7 +412,7 @@ def main(argv=None) -> int:
                           help="phase sweep range deg")
     p_train.add_argument("--ref-w-kin", type=float, default=2.12)
     p_train.add_argument("--frequency", type=float, default=162.5)
-    p_train.add_argument("--species", choices=("H-", "proton", "deuteron"), default="H-",
+    p_train.add_argument("--species", choices=("H-", "proton", "deuteron", "electron"), default="H-",
                          help="the species the maps are sampled with (default H-); "
                               "another species' weights go to <hash16>_<species>/")
     p_train.add_argument("--out", default=None)

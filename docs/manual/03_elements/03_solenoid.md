@@ -6,6 +6,11 @@ exit.  The standard focusing element of a low-energy LEBT (where
 quadrupoles are too weak) and a common companion to RF cavities in
 SRF cryomodules.
 
+!!! note "Multiparticle push"
+    In multiparticle runs each particle gets the hard-edge matrix with its own k; its phase moves with its own speed along the axis. See [Tracking modes → Each particle's own momentum](../02_concepts/03_tracking_modes.md#each-particles-own-momentum);
+    `--one-matrix` (CLI), `per_particle_momentum: false` (project) or the Convergence tab restores the reference's
+    matrix for every particle.
+
 ## TL;DR (TraceWin users)
 
 | | TraceWin | HELIX |

@@ -196,16 +196,29 @@ def test_bunch_train_marker_set_only_at_the_dc_flip():
     assert born.bunch_train is False
 
 
-def test_dc_segment_is_not_folded():
+@pytest.mark.parametrize("each", [False, True], ids=["one-matrix", "per-particle"])
+def test_dc_segment_is_not_folded(each):
     """Upstream of the buncher the beam really does occupy the whole RF
-    period; folding there would be a lie (and a no-op, since ±180 is
-    already the bucket).  Nothing may move before the gap."""
+    period; folding there would be a lie.  With the one-matrix push nothing
+    moves before the gap; with each particle's own time of flight a sloped
+    particle arrives later by 360 L (sqrt(1 + x'^2 + y'^2) - 1) / (beta lambda)
+    (TraceWin's DC beam spreads past +-180 deg the same way), and nothing is
+    folded back."""
+    from linac_gen.core import momentum
     b = _dc_beam(True)
     lat = Lattice()
     lat.add(Drift("D0", length=200.0, aperture=50.0))
     before = b.particles.copy()
-    Simulation(lat, b, space_charge="off").run()
-    np.testing.assert_array_equal(before[:, 4], b.particles[:, 4])
+    with momentum.setting(each):
+        Simulation(lat, b, space_charge="off").run()
+    if not each:
+        np.testing.assert_array_equal(before[:, 4], b.particles[:, 4])
+        return
+    ref = _entrance_ref()
+    a = (before[:, 1] ** 2 + before[:, 3] ** 2) * 1e-6
+    lag = 360.0 * 200.0 * (np.sqrt(1.0 + a) - 1.0) / (ref.beta * ref.wavelength)
+    assert lag.max() > 1e-3                           # the test sees the path
+    np.testing.assert_allclose(b.particles[:, 4] - before[:, 4], lag, rtol=1e-9, atol=1e-12)
 
 
 # ----------------------------------------------------------------------

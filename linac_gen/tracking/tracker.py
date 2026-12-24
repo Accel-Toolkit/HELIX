@@ -1486,8 +1486,14 @@ class Tracker:
         ref = beam.ref
         P[idx, 0] = P[idx, 0] + P[idx, 1] * 1e-3 * s_l
         P[idx, 2] = P[idx, 2] + P[idx, 3] * 1e-3 * s_l
-        m45 = -360.0 * s_l / (ref.beta ** 3 * ref.gamma ** 3 * ref.species.mass * ref.wavelength)
-        P[idx, 4] = P[idx, 4] + m45 * P[idx, 5]
+        from linac_gen.core import momentum
+        if momentum.enabled():
+            # each particle's own time of flight to the crossing, as Drift.track gives it (momentum.push_drift)
+            a = (P[idx, 1] * P[idx, 1] + P[idx, 3] * P[idx, 3]) * 1e-6
+            P[idx, 4] = P[idx, 4] + momentum.phase_slip_deg(ref, P[idx, 5], s_l, a)
+        else:
+            m45 = -360.0 * s_l / (ref.beta ** 3 * ref.gamma ** 3 * ref.species.mass * ref.wavelength)
+            P[idx, 4] = P[idx, 4] + m45 * P[idx, 5]
         for i, si in zip(idx, s_l):
             beam.record_loss(int(i), s_entry + float(si), element.name)
 

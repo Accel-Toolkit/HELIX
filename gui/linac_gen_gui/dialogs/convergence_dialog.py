@@ -21,9 +21,9 @@ from linac_gen.core.config import SpaceChargeConfig
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.core.simulation import Simulation
 from linac_gen.core.step_config import StepConfig
-from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+from linac_gen.core.particle import SPECIES_BY_NAME
 
-SPECIES_MAP = {"proton": PROTON, "deuteron": DEUTERON, "H-": H_MINUS}
+SPECIES_MAP = SPECIES_BY_NAME
 
 
 # ---------------------------------------------------------------------------

@@ -131,6 +131,9 @@ def load_input(path, *, tracewin_ini=None):
             raise ValueError(_TW_INI_PROJECT_MSG.format(name=p.name))
         from linac_gen.io.project import load_project
         proj = load_project(p)
+        if _APPLY_PROJECT_SETTINGS:
+            # the command-line parent only: a worker keeps the setting it inherited, the GUI its checkbox
+            apply_momentum_setting(proj.convergence)
         return (load_lattice(proj.lattice_path, fallback_beam=proj.beam),
                 proj.beam, proj.convergence)
     from linac_gen.core.config import BeamConfig
@@ -458,12 +461,11 @@ def build_ref(cfg):
     """Build a ``ReferenceParticle`` from a ``BeamConfig``: for a beam read from a
     TraceWin .dst file, the file's energy and frequency, as a multiparticle run takes
     them (``factory.reference_config``)."""
-    from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+    from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
     from linac_gen.core.reference import ReferenceParticle
     from linac_gen.distributions.factory import reference_config
     cfg = reference_config(cfg)
-    sp = {"proton": PROTON, "deuteron": DEUTERON,
-          "H-": H_MINUS}.get(cfg.species, PROTON)
+    sp = SPECIES_BY_NAME.get(cfg.species, PROTON)
     return ReferenceParticle(species=sp, w_kin=cfg.energy,
                              frequency=cfg.frequency)
 
@@ -821,6 +823,7 @@ def build_scan_point(input_path, *, beam_overrides=None, element_overrides=(),
         drift_single_push=single,
         lattice_beam=lattice_beam,
         surrogates=surrogates or None,
+        per_particle_momentum=momentum_for(conv),
         **rfq_settings(conv, cli),
     )
 
@@ -848,6 +851,56 @@ def threads_parent() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(add_help=False)
     add_threads_argument(p)
     return p
+
+
+_ONE_MATRIX_FROM_CLI = False
+#: set by ``python -m linac_gen`` (the command-line parent): a project it loads sets the push.  Never in a worker
+#: process or the GUI, which keep what they were given.
+_APPLY_PROJECT_SETTINGS = False
+
+
+def momentum_parent() -> argparse.ArgumentParser:
+    """Parent parser that gives a subcommand ``--one-matrix`` (``linac_gen.core.momentum``)."""
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("--one-matrix", action="store_true", dest="one_matrix",
+                   help="push every particle through magnets and field maps with the reference particle's "
+                        "matrix and beta, gamma, as HELIX did before the per-particle push (default: each "
+                        "particle's own momentum, as TraceWin; a project's per_particle_momentum: false does "
+                        "the same)")
+    return p
+
+
+def apply_momentum_arg(args) -> None:
+    """Apply ``--one-matrix`` when it was given; a project loaded afterwards does not switch it back on."""
+    global _ONE_MATRIX_FROM_CLI
+    if getattr(args, "one_matrix", False):
+        _ONE_MATRIX_FROM_CLI = True
+        from linac_gen.core import momentum
+        momentum.set_enabled(False)
+
+
+def momentum_for(conv) -> bool:
+    """The push a project's convergence settings ask for: --one-matrix wins, then the project's
+    ``per_particle_momentum``, then the setting of this process (a scan or batch point carries it to its worker)."""
+    if _ONE_MATRIX_FROM_CLI:
+        return False
+    value = (conv or {}).get("per_particle_momentum")
+    if value is None:
+        from linac_gen.core import momentum
+        return momentum.enabled()
+    return _as_bool(value)
+
+
+def apply_momentum_setting(conv) -> None:
+    """A project's ``per_particle_momentum`` (its convergence settings), unless ``--one-matrix`` was given.  A
+    project without the key leaves the setting as it is (on, unless the environment says otherwise)."""
+    if _ONE_MATRIX_FROM_CLI:
+        return
+    value = (conv or {}).get("per_particle_momentum")
+    if value is None:
+        return
+    from linac_gen.core import momentum
+    momentum.set_enabled(_as_bool(value))
 
 
 def apply_threads_arg(args) -> None:

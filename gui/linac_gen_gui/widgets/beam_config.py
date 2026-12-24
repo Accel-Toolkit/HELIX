@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QFormLayout, QGroupBox,
     QComboBox, QDoubleSpinBox, QSpinBox, QLabel, QCheckBox,
 )
-from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+from linac_gen.core.particle import PROTON, SPECIES_BY_NAME, SPECIES_NAMES
 
 
 # Machine-specific default startup values for the H- injector reference
@@ -41,7 +41,7 @@ _DEFAULT_TWISS = {
     "Z": (0.06231832,  0.0,          819.05492),
 }
 
-_SPECIES_MASS = {"proton": PROTON.mass, "deuteron": DEUTERON.mass, "H-": H_MINUS.mass}
+_SPECIES_MASS = {name: p.mass for name, p in SPECIES_BY_NAME.items()}
 
 
 class BeamConfigWidget(QWidget):
@@ -53,7 +53,7 @@ class BeamConfigWidget(QWidget):
         species_group = QGroupBox("Species")
         species_layout = QFormLayout(species_group)
         self._species_combo = QComboBox()
-        self._species_combo.addItems(["proton", "deuteron", "H-"])
+        self._species_combo.addItems(list(SPECIES_NAMES))
         self._species_combo.setCurrentText(_DEFAULT_SPECIES)
         self._species_combo.currentTextChanged.connect(self._update_derived)
         species_layout.addRow("Type:", self._species_combo)

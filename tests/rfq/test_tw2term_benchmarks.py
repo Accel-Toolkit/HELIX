@@ -188,7 +188,13 @@ def test_mp_capture_through_pxie_rfq():
     assert (W > 1.75).sum() / max(alive.sum(), 1) > 0.95
     # captured particles form a real bunch around TW's exit energy
     assert np.mean(W[W > 1.75]) == pytest.approx(1.956, abs=0.02)
-    assert np.std(beam.particles[alive, 4][W > 1.75]) < 60.0  # deg
+    # its width about its own centre: 5.1 deg with the one-matrix push, 5.2 with each particle's own time of
+    # flight.  A DC beam fills the whole period, so a particle that arrives after +180 deg is captured one
+    # period over (TraceWin's own RFQ-entrance phases spread over +-330 deg): 3 then, 34 now, of 589.
+    ph = beam.particles[alive, 4][W > 1.75]
+    centre = np.degrees(np.angle(np.exp(1j * np.radians(ph)).mean()))
+    assert np.std((ph - centre + 180.0) % 360.0 - 180.0) < 60.0  # deg
+    assert np.mean(np.abs(ph - centre) > 180.0) < 0.10
 
 
 def test_envelope_vs_vane_based_reference(pxie_deck, env_nosc):

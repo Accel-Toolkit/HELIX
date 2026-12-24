@@ -9,6 +9,11 @@ quadrupole map inside a solenoid map, steerer maps stacked on a
 solenoid (the PIP-II HWR packages), or a buncher cavity partially
 overlapping a quad doublet (the PIP-II MEBT).
 
+!!! note "Multiparticle push"
+    In multiparticle runs each particle's damping and transverse kick use its own β, γ, and its phase its own time of flight. See [Tracking modes → Each particle's own momentum](../02_concepts/03_tracking_modes.md#each-particles-own-momentum);
+    `--one-matrix` (CLI), `per_particle_momentum: false` (project) or the Convergence tab restores the reference's
+    matrix for every particle.
+
 ## TL;DR
 
 | | TraceWin | HELIX |

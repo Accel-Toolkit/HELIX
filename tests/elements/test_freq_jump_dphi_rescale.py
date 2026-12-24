@@ -152,7 +152,10 @@ def test_fieldmap1d_rescales_dphi_at_freq_jump():
     beam = _make_beam()
     # Zero per-particle ΔW so the post-rescale slip term Δφ += slip·ΔW does
     # not perturb dphi; the only effect on dphi is then the entry rescale.
+    # No slopes either: each particle's own time of flight (linac_gen.core.momentum)
+    # counts the longer path of a sloped particle.
     beam.particles[:, 5] = 0.0
+    beam.particles[:, [1, 3]] = 0.0
     dphi_old = beam.particles[:, 4].copy()
     fm.track_rk4(beam, ds=100.0)
 

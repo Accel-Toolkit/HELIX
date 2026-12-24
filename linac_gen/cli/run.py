@@ -32,7 +32,7 @@ def add_arguments(p) -> None:
     p.add_argument("--freq", type=float, help="beam frequency (MHz)")
     p.add_argument("--n-particles", type=int, dest="n_particles",
                    help="number of macroparticles")
-    p.add_argument("--species", help="proton / deuteron / H-")
+    p.add_argument("--species", help="proton / deuteron / H- / electron")
     p.add_argument("--beam", action="append", default=[], metavar="NAME=VALUE",
                    help="generic beam-config override (repeatable)")
     # element + convergence overrides

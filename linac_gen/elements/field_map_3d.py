@@ -31,11 +31,13 @@ from __future__ import annotations
 import numpy as np
 from scipy.interpolate import RegularGridInterpolator as RGI
 
+from linac_gen.core import momentum
 from linac_gen.elements.base import FieldMapElement as FieldMapBase
 from linac_gen.elements.base import angle_nearest, wrap_deg
 from linac_gen.elements.field_map import (
     P_ENTRANCE,
     _kernel_has_bz_turn,
+    _kernel_has_each_momentum,
     bz_turn,
     clock_slip_deg,
     has_static_b,
@@ -692,6 +694,7 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         beta   = ref.beta
         gamma  = ref.gamma
         mass_MeV = ref.species.mass
+        w_start = ref.w_kin      # where beta, gamma are taken: each particle's own at w_start + its offset
 
         # --- Reference advance (on-axis, electric channels only) -------
         # Evaluate the phasor at the slice midpoint in phi-s terms, not
@@ -724,7 +727,7 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
             return
 
         if self._fused_kd_step(beam, alive, z_pos, phi_sync_rad, charge,
-                               ds, ds_m, dW_ref, beta, gamma, mass_MeV):
+                               ds, ds_m, dW_ref, beta, gamma, mass_MeV, w_start=w_start):
             return
 
         xs = beam.particles[alive, 0]
@@ -767,6 +770,11 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
 
         # --- Longitudinal energy kick (relative to reference) ----------
         dW_i = charge * Ez_tot * ds_m          # MeV, shape (n,)
+        # each particle's own momentum (linac_gen.core.momentum): its beta, gamma at the step's start, where the
+        # reference's are taken here (its offset before the energy kick); its own time of flight after the drift
+        each = momentum.enabled()
+        if each:
+            beta_e, gamma_e = momentum.beta_gamma_at(w_start, mass_MeV, beam.particles[alive, 5])
         beam.particles[alive, 5] += dW_i - dW_ref
 
         # --- Adiabatic transverse damping ------------------------------
@@ -778,7 +786,11 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         # shrink during acceleration (a classic missing-damping bug —
         # a beam accelerated 2 → 10 MeV would look as if its geometric
         # emittance doubled instead of halving as βγ grows).
-        if beta > 0 and gamma > 0 and mass_MeV > 0:
+        if each:
+            damp = 1.0 / (1.0 + dW_i / (beta_e * beta_e * gamma_e * mass_MeV))
+            beam.particles[alive, 1] *= damp
+            beam.particles[alive, 3] *= damp
+        elif beta > 0 and gamma > 0 and mass_MeV > 0:
             damp = 1.0 / (1.0 + dW_i / (beta * beta * gamma * mass_MeV))
             beam.particles[alive, 1] *= damp
             beam.particles[alive, 3] *= damp
@@ -789,13 +801,15 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         # first-order relation used by Drift.transfer_matrix:
         #     Δφ += -360·ds/(β³γ³·m·λ) · ΔW
         # with ds in mm, λ in mm, m in MeV, ΔW in MeV, Δφ in deg.
-        if ref.wavelength > 0 and beta > 0 and gamma > 0:
+        if not each and ref.wavelength > 0 and beta > 0 and gamma > 0:
             slip = -360.0 * ds / (beta ** 3 * gamma ** 3 * mass_MeV
                                   * ref.wavelength)
             beam.particles[alive, 4] += slip * beam.particles[alive, 5]
 
         # --- Transverse angular kick (Lorentz) -------------------------
-        if beta > 0 and gamma > 0:
+        if each:
+            beta, gamma = beta_e, gamma_e
+        if each or (beta > 0 and gamma > 0):
             # E contribution: Δx' = q·Δs·Ex / (γ β² mc²)
             factor_E = ds_m / (gamma * beta * beta * mass_MeV)
             # B contribution: Δx' = q·Δs·(y'·Bz−By)·c / (γ β mc²)
@@ -824,13 +838,23 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         # --- Drift -------------------------------------------------------
         beam.particles[alive, 0] += beam.particles[alive, 1] * ds_m
         beam.particles[alive, 2] += beam.particles[alive, 3] * ds_m
+        if each and ref.wavelength > 0:
+            # against the reference at the step's start, where this step takes the reference's beta, gamma: the
+            # first order is the linear slip's (the envelope's), only the higher orders are new
+            xp_f, yp_f = beam.particles[alive, 1], beam.particles[alive, 3]
+            beam.particles[alive, 4] += momentum.phase_slip_deg(
+                momentum.at_energy(ref.species, w_start, ref.wavelength), beam.particles[alive, 5], ds,
+                (xp_f * xp_f + yp_f * yp_f) * 1e-6)
 
     def _fused_kd_step(self, beam, alive, z_pos, phi_sync_rad, charge, ds,
-                       ds_m, dW_ref, beta, gamma, mass_MeV) -> bool:
+                       ds_m, dW_ref, beta, gamma, mass_MeV, w_start=None) -> bool:
         """The particle part of one KD step (the code after this call in
         _track_kd) in the compiled kernel, bit for bit; False when it does
         not apply: no kernel, the scipy sampler chosen, a channel without a
         fused pack, or a particle array that is not C-contiguous float64."""
+        each = momentum.enabled()
+        if each and (w_start is None or not _kernel_has_each_momentum()):
+            return False        # a module built before each particle's own momentum: the numpy step
         if not (_USE_STEP and _USE_FUSED):
             return False
         P = beam.particles
@@ -865,6 +889,19 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
                           None if ch_enum.is_static
                           else self._phasor(ch_enum, phi_total_rad)))
         wl = beam.ref.wavelength
+        if each:
+            # each particle's own beta, gamma at the step's start (the kernel computes them as
+            # momentum.beta_gamma_at); its own time of flight after the step, here, as the numpy step
+            _kd_step(P, idx, float(z_pos), chans, float(charge), float(ds_m), float(dW_ref),
+                     True, 1.0, False, 0.0, True, 0.0, 0.0,
+                     turn=bool(turn), each=True, mass=float(mass_MeV), w_ref=float(w_start),
+                     c_light=float(_C_LIGHT_CONV))
+            if wl > 0:
+                xp_f, yp_f = P[idx, 1], P[idx, 3]
+                P[idx, 4] += momentum.phase_slip_deg(
+                    momentum.at_energy(beam.ref.species, w_start, wl), P[idx, 5], ds,
+                    (xp_f * xp_f + yp_f * yp_f) * 1e-6)
+            return True
         do_damp = beta > 0 and gamma > 0 and mass_MeV > 0
         do_slip = wl > 0 and beta > 0 and gamma > 0
         do_kick = beta > 0 and gamma > 0
@@ -914,6 +951,8 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         beta = ref.beta
         gamma = ref.gamma
         mass_MeV = ref.species.mass
+        w_start = ref.w_kin      # where beta, gamma are taken: each particle's own at w_start + its offset
+        each = momentum.enabled()
 
         # ---- Reference advance (identical to legacy: midpoint Ez) -----
         if ref.wavelength > 0:
@@ -943,7 +982,14 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
 
         # ---- First half-drift: x, y, dphi ------------------------------
         # Phase slip for half a slice (uses pre-kick dW per particle).
-        if ref.wavelength > 0 and beta > 0 and gamma > 0:
+        if each:
+            # each particle's own time of flight over the first half, against the reference at the step's start
+            if ref.wavelength > 0:
+                xp_f, yp_f = beam.particles[alive, 1], beam.particles[alive, 3]
+                beam.particles[alive, 4] += momentum.phase_slip_deg(
+                    momentum.at_energy(ref.species, w_start, ref.wavelength), beam.particles[alive, 5],
+                    ds * 0.5, (xp_f * xp_f + yp_f * yp_f) * 1e-6)
+        elif ref.wavelength > 0 and beta > 0 and gamma > 0:
             slip_half = -360.0 * (ds * 0.5) / (
                 beta ** 3 * gamma ** 3 * mass_MeV * ref.wavelength
             )
@@ -987,14 +1033,22 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
 
         # ---- Full kick (energy + damping + transverse Lorentz) ---------
         dW_i = charge * Ez_tot * ds_m
+        if each:
+            beta_e, gamma_e = momentum.beta_gamma_at(w_start, mass_MeV, beam.particles[alive, 5])
         beam.particles[alive, 5] += dW_i - dW_ref
 
-        if beta > 0 and gamma > 0 and mass_MeV > 0:
+        if each:
+            damp = 1.0 / (1.0 + dW_i / (beta_e * beta_e * gamma_e * mass_MeV))
+            beam.particles[alive, 1] *= damp
+            beam.particles[alive, 3] *= damp
+        elif beta > 0 and gamma > 0 and mass_MeV > 0:
             damp = 1.0 / (1.0 + dW_i / (beta * beta * gamma * mass_MeV))
             beam.particles[alive, 1] *= damp
             beam.particles[alive, 3] *= damp
 
-        if beta > 0 and gamma > 0:
+        if each:
+            beta, gamma = beta_e, gamma_e
+        if each or (beta > 0 and gamma > 0):
             factor_E = ds_m / (gamma * beta * beta * mass_MeV)
             factor_B = ds_m * _C_LIGHT_CONV / (gamma * beta * mass_MeV)
             if has_static_b(self.field_data.channels):
@@ -1017,7 +1071,15 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
                 beam.particles[alive, 3] += dyp_rad * 1e3
 
         # ---- Second half-drift: x, y, dphi (using post-kick momenta) ---
-        if ref.wavelength > 0 and beta > 0 and gamma > 0:
+        if each:
+            # the second half: post-kick energy and slopes, against the reference at the step's start (where this
+            # step takes the reference's beta, gamma: the first order is the linear slip's)
+            if ref.wavelength > 0:
+                xp_f, yp_f = beam.particles[alive, 1], beam.particles[alive, 3]
+                beam.particles[alive, 4] += momentum.phase_slip_deg(
+                    momentum.at_energy(ref.species, w_start, ref.wavelength), beam.particles[alive, 5],
+                    ds * 0.5, (xp_f * xp_f + yp_f * yp_f) * 1e-6)
+        elif ref.wavelength > 0 and beta > 0 and gamma > 0:
             beam.particles[alive, 4] += slip_half * beam.particles[alive, 5]
         beam.particles[alive, 0] += beam.particles[alive, 1] * ds_half_m
         beam.particles[alive, 2] += beam.particles[alive, 3] * ds_half_m
@@ -1133,11 +1195,20 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         if not np.any(alive):
             return
 
+        # each particle's own momentum (linac_gen.core.momentum): its time of flight, applied last against the
+        # reference at the step's start, comes off first
+        each = momentum.enabled()
+        if each and wavelength > 0:
+            xp_f, yp_f = beam.particles[alive, 1], beam.particles[alive, 3]
+            beam.particles[alive, 4] -= momentum.phase_slip_deg(
+                momentum.at_energy(ref_entry.species, ref_entry.w_kin, wavelength), beam.particles[alive, 5], ds,
+                (xp_f * xp_f + yp_f * yp_f) * 1e-6)
+
         # a. un-drift (post-kick angles unchanged since the drift)
         beam.particles[alive, 0] -= beam.particles[alive, 1] * ds_m
         beam.particles[alive, 2] -= beam.particles[alive, 3] * ds_m
         # b. un-slip (entry β₀γ₀; forward slip used the post-kick ΔW)
-        if wavelength > 0 and beta > 0 and gamma > 0:
+        if not each and wavelength > 0 and beta > 0 and gamma > 0:
             slip = -360.0 * ds / (beta ** 3 * gamma ** 3 * mass_MeV
                                   * wavelength)
             beam.particles[alive, 4] -= slip * beam.particles[alive, 5]
@@ -1149,11 +1220,15 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         Ex_tot, Ey_tot, Ez_tot, Bx_tot, By_tot, Bz_tot = \
             self._accumulate_fields(xs, ys, z_pos, phi_total_rad)
         dW_i = charge * Ez_tot * ds_m
+        if each:
+            # the forward took each particle's beta, gamma at the step's start: its offset before the energy kick
+            beta, gamma = momentum.beta_gamma_at(ref_entry.w_kin, mass_MeV,
+                                                 beam.particles[alive, 5] - (dW_i - dW_ref))
         # d/e. un-kick: forward was damp·(pre) then kick with PRE-damp
         # angles:  x'₊ = damp·x' + Cx + a·y' ;  y'₊ = damp·y' + Cy − a·x'.
         # A static magnetic map: x'₊ = (c x'_d + s y'_d) + Ax with the
         # post-damping angles (x'_d = damp·x'): rotate back, then un-damp.
-        if beta > 0 and gamma > 0 and has_static_b(self.field_data.channels):
+        if (each or (beta > 0 and gamma > 0)) and has_static_b(self.field_data.channels):
             factor_E = ds_m / (gamma * beta * beta * mass_MeV)
             factor_B = ds_m * _C_LIGHT_CONV / (gamma * beta * mass_MeV)
             c, s = bz_turn(charge * (factor_B * Bz_tot))
@@ -1173,7 +1248,7 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
             if step_idx == 0 and freq_ratio is not None and freq_ratio != 1.0:
                 beam.particles[alive, 4] /= freq_ratio
             return
-        if beta > 0 and gamma > 0:
+        if each or (beta > 0 and gamma > 0):
             factor_E = ds_m / (gamma * beta * beta * mass_MeV)
             factor_B = ds_m * _C_LIGHT_CONV / (gamma * beta * mass_MeV)
             a_coef = charge * factor_B * Bz_tot
@@ -1185,7 +1260,7 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
             a_coef = np.zeros_like(dW_i)
             u = beam.particles[alive, 1]
             v = beam.particles[alive, 3]
-        if beta > 0 and gamma > 0 and mass_MeV > 0:
+        if each or (beta > 0 and gamma > 0 and mass_MeV > 0):
             damp = 1.0 / (1.0 + dW_i / (beta * beta * gamma * mass_MeV))
         else:
             damp = np.ones_like(dW_i)
@@ -1215,12 +1290,22 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
                 beta ** 3 * gamma ** 3 * mass_MeV * wavelength)
         else:
             slip_half = 0.0
+        # each particle's own momentum (linac_gen.core.momentum): its own times of flight replace the two linear
+        # half-slips, both against the reference at the step's start (where this step takes its beta, gamma)
+        each = momentum.enabled()
+        if each:
+            slip_half = 0.0
 
         # a. un-second-half (post-kick momenta; slip used post-kick ΔW)
         beam.particles[alive, 0] -= beam.particles[alive, 1] * ds_half_m
         beam.particles[alive, 2] -= beam.particles[alive, 3] * ds_half_m
         if slip_half != 0.0:
             beam.particles[alive, 4] -= slip_half * beam.particles[alive, 5]
+        if each and wavelength > 0:
+            xp_f, yp_f = beam.particles[alive, 1], beam.particles[alive, 3]
+            beam.particles[alive, 4] -= momentum.phase_slip_deg(
+                momentum.at_energy(ref_entry.species, ref_entry.w_kin, wavelength), beam.particles[alive, 5], ds * 0.5,
+                (xp_f * xp_f + yp_f * yp_f) * 1e-6)
         # b. re-sample at the half-drifted state (= the forward sample point)
         xs = beam.particles[alive, 0]
         ys = beam.particles[alive, 2]
@@ -1229,10 +1314,14 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         Ex_tot, Ey_tot, Ez_tot, Bx_tot, By_tot, Bz_tot = \
             self._accumulate_fields(xs, ys, z_pos, phi_total_rad)
         dW_i = charge * Ez_tot * ds_m
+        if each:
+            # the forward took each particle's beta, gamma at the step's start: its offset before the energy kick
+            beta, gamma = momentum.beta_gamma_at(ref_entry.w_kin, mass_MeV,
+                                                 beam.particles[alive, 5] - (dW_i - dW_ref))
         # c. un-kick (same PRE-damp-angle structure as KD).  A static
         # magnetic map (Boris): x'₊ = (c xm + s ym) + hx with
         # xm = damp·x' + hx: take hx off, rotate back, take hx off, un-damp.
-        if beta > 0 and gamma > 0 and has_static_b(self.field_data.channels):
+        if (each or (beta > 0 and gamma > 0)) and has_static_b(self.field_data.channels):
             factor_E = ds_m / (gamma * beta * beta * mass_MeV)
             factor_B = ds_m * _C_LIGHT_CONV / (gamma * beta * mass_MeV)
             c, s = bz_turn(charge * (factor_B * Bz_tot))
@@ -1253,10 +1342,15 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
             beam.particles[alive, 2] -= beam.particles[alive, 3] * ds_half_m
             if slip_half != 0.0:
                 beam.particles[alive, 4] -= slip_half * beam.particles[alive, 5]
+            if each and wavelength > 0:
+                xp_f, yp_f = beam.particles[alive, 1], beam.particles[alive, 3]
+                beam.particles[alive, 4] -= momentum.phase_slip_deg(
+                    momentum.at_energy(ref_entry.species, ref_entry.w_kin, wavelength), beam.particles[alive, 5], ds * 0.5,
+                    (xp_f * xp_f + yp_f * yp_f) * 1e-6)
             if step_idx == 0 and freq_ratio is not None and freq_ratio != 1.0:
                 beam.particles[alive, 4] /= freq_ratio
             return
-        if beta > 0 and gamma > 0:
+        if each or (beta > 0 and gamma > 0):
             factor_E = ds_m / (gamma * beta * beta * mass_MeV)
             factor_B = ds_m * _C_LIGHT_CONV / (gamma * beta * mass_MeV)
             a_coef = charge * factor_B * Bz_tot
@@ -1268,7 +1362,7 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
             a_coef = np.zeros_like(dW_i)
             u = beam.particles[alive, 1]
             v = beam.particles[alive, 3]
-        if beta > 0 and gamma > 0 and mass_MeV > 0:
+        if each or (beta > 0 and gamma > 0 and mass_MeV > 0):
             damp = 1.0 / (1.0 + dW_i / (beta * beta * gamma * mass_MeV))
         else:
             damp = np.ones_like(dW_i)
@@ -1282,6 +1376,11 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         beam.particles[alive, 2] -= beam.particles[alive, 3] * ds_half_m
         if slip_half != 0.0:
             beam.particles[alive, 4] -= slip_half * beam.particles[alive, 5]
+        if each and wavelength > 0:
+            xp_f, yp_f = beam.particles[alive, 1], beam.particles[alive, 3]
+            beam.particles[alive, 4] -= momentum.phase_slip_deg(
+                momentum.at_energy(ref_entry.species, ref_entry.w_kin, wavelength), beam.particles[alive, 5], ds * 0.5,
+                (xp_f * xp_f + yp_f * yp_f) * 1e-6)
         # f. (step 0) un-rescale
         if step_idx == 0 and freq_ratio is not None and freq_ratio != 1.0:
             beam.particles[alive, 4] /= freq_ratio

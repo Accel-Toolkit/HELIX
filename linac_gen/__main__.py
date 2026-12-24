@@ -41,8 +41,26 @@ import sys
 
 
 def main(argv: list[str] | None = None) -> int:
-    from linac_gen.cli.common import (apply_threads_arg,
+    """The command line.  What a command sets for the multiparticle push (``--one-matrix``, a project's
+    ``per_particle_momentum``) lasts for the call: an in-process caller (a test, a script) gets its own back."""
+    from linac_gen.cli import common as _common
+    from linac_gen.core import momentum
+    saved = (_common._APPLY_PROJECT_SETTINGS, _common._ONE_MATRIX_FROM_CLI)
+    # the command-line parent: a project it loads sets the push; worker processes and the GUI keep what they
+    # were given
+    _common._APPLY_PROJECT_SETTINGS = True
+    try:
+        with momentum.setting(momentum.enabled()):
+            return _main(argv)
+    finally:
+        _common._APPLY_PROJECT_SETTINGS, _common._ONE_MATRIX_FROM_CLI = saved
+
+
+def _main(argv: list[str] | None = None) -> int:
+    from linac_gen.cli.common import (apply_momentum_arg,
+                                      apply_threads_arg,
                                       make_console_encoding_safe,
+                                      momentum_parent,
                                       threads_parent,
                                       warn_if_no_cpp_kernels)
     make_console_encoding_safe()
@@ -50,9 +68,13 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
 
     # The matcher keeps its own argument parser — delegate to it verbatim
-    # so `python -m linac_gen match …` == `python -m linac_gen.matching …`.
+    # so `python -m linac_gen match …` == `python -m linac_gen.matching …`
+    # (--one-matrix, which every subcommand takes, is applied here first).
     if argv and argv[0] == "match":
         from linac_gen.matching.__main__ import main as match_main
+        if "--one-matrix" in argv[1:]:
+            argv = [a for a in argv if a != "--one-matrix"]
+            apply_momentum_arg(argparse.Namespace(one_matrix=True))
         return match_main(argv[1:])
 
     parser = argparse.ArgumentParser(
@@ -64,10 +86,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     threads = threads_parent()
+    one_matrix = momentum_parent()
 
-    def command(name, **kw):
-        # every subcommand takes --threads N|all
-        return sub.add_parser(name, parents=[threads], **kw)
+    def command(name, linac_push=True, **kw):
+        # every subcommand takes --threads N|all; the linac ones also --one-matrix (ring mode has its own kernels)
+        return sub.add_parser(name, parents=[threads, one_matrix] if linac_push else [threads], **kw)
 
     from linac_gen.cli import assist as assist_cmd
     from linac_gen.cli import backtrack as backtrack_cmd
@@ -119,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
                             "foil, availability as one resumable campaign with a report; "
                             "job export/import; self-test"))
     ring_cmd.add_arguments(command(
-        "ring", help="ring mode — `ring optics`: tunes, chromaticity, momentum "
+        "ring", linac_push=False, help="ring mode — `ring optics`: tunes, chromaticity, momentum "
                      "compaction and periodic Twiss of a ring; `ring run`: turns of a bunch, "
                      "at fixed energy or through a ramp; `ring ramp`: the reference "
                      "particle through a ramp"))
@@ -128,6 +151,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     apply_threads_arg(args)
+    apply_momentum_arg(args)
     if args.command == "run":
         return run_cmd.run(args)
     if args.command == "scan":

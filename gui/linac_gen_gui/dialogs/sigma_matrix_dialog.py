@@ -20,10 +20,10 @@ from PyQt6.QtWidgets import (
     QGroupBox, QTextEdit, QMessageBox,
 )
 
-from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
 from linac_gen.tracking.longitudinal_coords import sigma_to_tracewin_custom
 
-SPECIES_MAP = {"proton": PROTON, "deuteron": DEUTERON, "H-": H_MINUS}
+SPECIES_MAP = SPECIES_BY_NAME
 
 COORD_LABELS_OURS = ["x (mm)", "x' (mrad)", "y (mm)", "y' (mrad)",
                      "phi (deg)", "W (MeV)"]

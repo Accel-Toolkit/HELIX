@@ -38,7 +38,7 @@ def add_arguments(p) -> None:
     p.add_argument("--energy", type=float,
                    help="kinetic energy (MeV) — required for a bare lattice")
     p.add_argument("--freq", type=float, help="beam frequency (MHz)")
-    p.add_argument("--species", help="proton / deuteron / H-")
+    p.add_argument("--species", help="proton / deuteron / H- / electron")
     p.add_argument("--sequence", default=None,
                    help="MAD-X sequence name (default: the input stem)")
     p.add_argument("--title", default=None,
@@ -93,9 +93,10 @@ def run(args) -> int:
         common.note_tracewin_ini_overrides(
             args.tracewin_ini, {"energy": args.energy, "freq": args.freq,
                                 "species": args.species})
-        if beam_cfg.species not in ("proton", "deuteron", "H-"):
+        from linac_gen.core.particle import SPECIES_NAMES
+        if beam_cfg.species not in SPECIES_NAMES:
             raise ValueError(f"unknown species {beam_cfg.species!r} "
-                             "(proton / deuteron / H-)")
+                             f"({' / '.join(SPECIES_NAMES)})")
         if not beam_cfg.energy > 0:
             raise ValueError(f"energy must be > 0 MeV (got {beam_cfg.energy})")
         ref = common.build_ref(beam_cfg)

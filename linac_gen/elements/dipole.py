@@ -6,6 +6,43 @@ from linac_gen.elements.base import DerivedGeometry, TransferMapElement
 from linac_gen.elements.mixins import Misalignment, FieldError
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.core.beam import Beam, transport_alive
+from linac_gen.core import momentum
+
+
+def _sector_each(x, xp, y, yp, rho_m: float, theta: float, radius_m):
+    """Each particle through a sector body bending toward -x (theta > 0, rad) between radial faces of the design
+    arc (radius ``rho_m``, m), on its own circle in the uniform field: ``radius_m`` (one per particle) is the
+    radius of a particle moving across the field, rho * (p / p_ref) / (1 + field_rel); ``np.inf`` for no field.
+    x, y in m, xp = dx/dz, yp = dy/dz.  Returns x, xp, y, yp on the exit face (its own frame) and the path length
+    (m).  A particle whose circle does not reach the exit face comes back as NaN."""
+    a0 = np.arctan(xp)
+    ux, uz = math.cos(theta), math.sin(theta)            # the exit face, outwards from the design centre
+    ypy = yp / np.sqrt(1.0 + xp * xp)                    # p_y / p_h: the vertical motion per horizontal path
+    out_x = np.empty_like(x)
+    out_a = np.empty_like(x)
+    arc = np.empty_like(x)
+    straight = ~np.isfinite(radius_m)
+    curved = ~straight
+    if curved.any():
+        xc, ac = x[curved], a0[curved]
+        R = radius_m[curved] * np.sqrt(1.0 + xp[curved] ** 2) / np.sqrt(1.0 + xp[curved] ** 2 + yp[curved] ** 2)
+        px_c, pz_c = xc - R * np.cos(ac), R * np.sin(ac)    # the particle's centre; the design centre is (-rho, 0)
+        bq = (-rho_m - px_c) * ux + (0.0 - pz_c) * uz
+        cq = (-rho_m - px_c) ** 2 + pz_c ** 2 - R * R
+        with np.errstate(invalid="ignore"):
+            r = -bq + np.sqrt(bq * bq - cq)              # the crossing near the design radius
+        fx, fz = -rho_m + r * ux, r * uz
+        psi_f = np.arctan2(fz - pz_c, fx - px_c)
+        out_x[curved] = r - rho_m
+        out_a[curved] = theta - psi_f
+        arc[curved] = R * (psi_f + ac)
+    if straight.any():
+        xs, as_ = x[straight], a0[straight]
+        t = (xs + rho_m) * math.sin(theta) / np.cos(as_ + theta)
+        out_x[straight] = (xs + rho_m + t * np.sin(as_)) * ux + t * np.cos(as_) * uz - rho_m
+        out_a[straight] = as_ + theta
+        arc[straight] = t
+    return (out_x, np.tan(out_a), y + ypy * arc, ypy / np.cos(out_a), arc * np.sqrt(1.0 + ypy * ypy))
 
 
 class Dipole(DerivedGeometry, TransferMapElement, Misalignment, FieldError):
@@ -541,6 +578,13 @@ class Dipole(DerivedGeometry, TransferMapElement, Misalignment, FieldError):
         L = ds if ds is not None else self.length
         beam.ref.s += L
         beam.ref.phi_s += 360.0 * L / (beam.ref.beta * beam.ref.wavelength)
+        if momentum.enabled():
+            if self._is_pipe():
+                momentum.push_drift(beam, L)             # no bend: a drift with each particle's own time of flight
+                return
+            if self._body_each_momentum():
+                self._track_each_momentum(beam, L)
+                return
         M = self.transfer_matrix(beam.ref, ds=L)
         transport_alive(beam, M)
         # Field error: constant deflection of the design orbit (no-op,
@@ -549,6 +593,99 @@ class Dipole(DerivedGeometry, TransferMapElement, Misalignment, FieldError):
         o = self.orbit_offset(beam.ref, ds=L)
         if o is not None:
             beam.particles[beam.alive_mask] += o
+
+    def _is_pipe(self) -> bool:
+        """No bend (a zero angle or radius) over a length: a drift."""
+        return self.length != 0.0 and (self.angle == 0.0 or self.rho == 0.0)
+
+    def _body_each_momentum(self) -> bool:
+        """Whether the per-particle body applies: a bending sector of uniform field.  A combined-function body
+        (field index N != 0) keeps the one matrix (TraceWin's per-particle push of it has not been checked)."""
+        if self.angle == 0.0 or self.length == 0.0 or self.rho == 0.0:
+            return False                                 # a pipe: the same push for every momentum
+        if self.field_index:
+            warnings.warn(f"{self.name}: a dipole with a field index (N = {self.field_index:g}) is pushed with "
+                          "one matrix for every particle; the per-particle body covers N = 0", stacklevel=3)
+            return False
+        return True
+
+    def untrack_each_momentum(self, beam: Beam, ref: ReferenceParticle, L_mm: float) -> bool:
+        """Exact inverse of the per-particle body over ``L_mm`` (the backtracker's undo of a slice), with the
+        reference ``ref`` the body was pushed with.  A sector between radial faces is its own mirror image about
+        its bisector, so its inverse is R F R with R = (x, -x', y, -y') the reversal of the motion: the same
+        circle traced back.  False, doing nothing, when the per-particle push is off or does not apply."""
+        if not momentum.enabled():
+            return False
+        if self._is_pipe():
+            saved = beam.ref
+            beam.ref = ref
+            try:
+                momentum.push_drift(beam, -L_mm)
+            finally:
+                beam.ref = saved
+            return True
+        if not self._body_each_momentum():
+            return False
+        saved = beam.ref
+        beam.ref = ref
+        try:
+            self._track_each_momentum(beam, L_mm, reverse=True)
+        finally:
+            beam.ref = saved
+        return True
+
+    def _track_each_momentum(self, beam: Beam, L_mm: float, reverse: bool = False) -> None:
+        """The body with each particle's own momentum (``linac_gen.core.momentum``): every particle on its own
+        circle, radius rho * (p / p_ref) / (1 + field_rel), from this slice's entrance face to its exit face on
+        the DESIGN arc -- so a field error's offset is in it, and :meth:`orbit_offset` is not added.  The phase
+        moves by the particle's own path length at its own speed.  The element's own e1/e2 faces are not applied
+        here, as in the matrix push of :meth:`track` (``transfer_matrix`` with ``ds``).  A particle whose circle
+        does not reach the exit face (a radius far below the magnet's) is lost where it entered."""
+        ref = beam.ref
+        idx = np.flatnonzero(~beam.lost)
+        if idx.size == 0:
+            return
+        P = beam.particles[idx]
+        theta = math.radians(self.angle) * (L_mm / self.length)      # the design slice, signed
+        rho_m = abs(self.rho) * 1e-3
+        f = float(self.field_rel or 0.0)
+        bg = momentum.beta_gamma(ref, P[:, 5])
+        radius = np.full(len(P), np.inf) if f == -1.0 else rho_m * (bg / ref.bg) / (1.0 + f)
+        beta_i, _ = momentum.beta_gamma_each(ref, P[:, 5])
+        A = P.copy()
+        if self.hv == 1:
+            A[:, [0, 1, 2, 3]] = A[:, [2, 3, 0, 1]]
+        if theta < 0.0:
+            A[:, 0:2] *= -1.0
+        if reverse:
+            A[:, 1] *= -1.0
+            A[:, 3] *= -1.0
+        x, xp, y, yp, S = _sector_each(A[:, 0] * 1e-3, A[:, 1] * 1e-3, A[:, 2] * 1e-3, A[:, 3] * 1e-3,
+                                       rho_m, abs(theta), radius)
+        out = np.empty_like(A)
+        out[:, 0], out[:, 1], out[:, 2], out[:, 3] = x * 1e3, xp * 1e3, y * 1e3, yp * 1e3
+        if reverse:
+            out[:, 1] *= -1.0
+            out[:, 3] *= -1.0
+        lam_m = ref.wavelength * 1e-3
+        dphi = 360.0 / lam_m * (S / beta_i - rho_m * abs(theta) / ref.beta)
+        out[:, 4] = A[:, 4] - dphi if reverse else A[:, 4] + dphi
+        out[:, 5] = A[:, 5]
+        if theta < 0.0:
+            out[:, 0:2] *= -1.0
+        if self.hv == 1:
+            out[:, [0, 1, 2, 3]] = out[:, [2, 3, 0, 1]]
+        bad = ~np.isfinite(out).all(axis=1)
+        if bad.any():
+            out[bad] = P[bad]                            # left where they entered the slice
+        beam.particles[idx] = out
+        if bad.any():
+            if reverse:
+                beam.lost[idx[bad]] = True               # the undo records no losses (the backtracker's rule)
+            else:
+                s_entry = ref.s - L_mm                   # track() has moved the reference to the slice's end
+                for i in idx[bad]:
+                    beam.record_loss(int(i), s_entry, self.name)
 
 
 def link_pole_faces(elements) -> None:

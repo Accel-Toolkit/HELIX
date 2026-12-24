@@ -65,6 +65,34 @@ _DISPATCHED_CARDS = frozenset({
 })
 
 
+
+# TraceWin's QUAD G3..G6 are plain field coefficients, B_y + i B_x = G_n (x + i y)^(n-1); HELIX's g_n are MAD-X's
+# (the n-1 th derivative), g_n = (n-1)! G_n -- the TraceWin manual, "Gradient definition": g(TraceWin) =
+# g(TRANSPORT) = g(MAD) / (n-1)!.  With a good-field radius GFR (mm) the four values are relative components u_n in
+# units of 1e-4 of the main field at GFR: G_n = u_n 1e-4 G / GFR^(n-2).  Both checked against TraceWin 2.28's own
+# particles through one QUAD (TraceWin one-element runs): n = 3..6 plain, n = 3, 4 relative; TraceWin's kicks come
+# out 0.38 % above G_n L in every case (not modelled here).
+_MULTIPOLE_FACTORIAL = (2.0, 6.0, 24.0, 120.0)            # (n-1)! for n = 3..6
+
+
+def tracewin_multipoles_to_helix(gradient: float, values, gfr: float):
+    """HELIX's (g3, g4, g5, g6) from a TraceWin QUAD card's G3..G6 (or u3..u6 with a good-field radius gfr, mm)."""
+    if gfr:
+        r_m = float(gfr) * 1e-3
+        values = [u * 1e-4 * float(gradient) / r_m ** (n - 2) for n, u in zip((3, 4, 5, 6), values, strict=True)]
+    return tuple(f * float(v) for f, v in zip(_MULTIPOLE_FACTORIAL, values, strict=True))
+
+
+def helix_multipoles_to_tracewin(gradient: float, values, gfr: float):
+    """A TraceWin QUAD card's G3..G6 (u3..u6 when gfr != 0 and the gradient is not 0) from HELIX's (g3..g6): the
+    inverse of :func:`tracewin_multipoles_to_helix`."""
+    plain = [float(v) / f for f, v in zip(_MULTIPOLE_FACTORIAL, values, strict=True)]
+    if gfr and gradient:
+        r_m = float(gfr) * 1e-3
+        return tuple(g * r_m ** (n - 2) / (1e-4 * float(gradient)) for n, g in zip((3, 4, 5, 6), plain, strict=True))
+    return tuple(plain)
+
+
 def _is_card_keyword(token: str) -> bool:
     u = token.rstrip(":").upper()
     return (u in _DISPATCHED_CARDS or u in COMMAND_CLASSES or u in SCHEMA
@@ -1070,13 +1098,15 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                 elif keyword == "QUAD":
                     kw = parse_positionals(SCHEMA["QUAD"], params)
                     qname = next_name("QUAD")
+                    g3, g4, g5, g6 = tracewin_multipoles_to_helix(
+                        kw["gradient"], (kw["g3"], kw["g4"], kw["g5"], kw["g6"]), kw["gfr"])
                     lattice.add(Quadrupole(
                         qname,
                         length=kw["length"],
                         gradient=kw["gradient"],
                         aperture=kw["aperture"],
                         skew_angle=kw["skew_angle"],
-                        g3=kw["g3"], g4=kw["g4"], g5=kw["g5"], g6=kw["g6"],
+                        g3=g3, g4=g4, g5=g5, g6=g6,
                         gfr=kw["gfr"],
                     ))
                     error_state.on_element("QUAD", qname)

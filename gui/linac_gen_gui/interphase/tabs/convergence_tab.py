@@ -674,6 +674,19 @@ class ConvergenceTab(QWidget):
             "DC, no acceleration; useful for low-energy transport with "
             "strong SC where the matrix split-operator under-resolves."
         )
+        # Each particle's own momentum in magnets and field maps (linac_gen.core.momentum), as TraceWin; off is
+        # the push HELIX had before: one matrix (the reference's beta, gamma) for every particle.  Starts from the
+        # process setting, so a GUI started with LINAC_GEN_PER_PARTICLE_MOMENTUM=0 shows it off.
+        from linac_gen.core import momentum as _momentum
+        self._per_particle_momentum = QCheckBox("Each particle's own momentum (as TraceWin)")
+        self._per_particle_momentum.setChecked(_momentum.enabled())
+        self._per_particle_momentum.setToolTip(
+            "Multiparticle runs: quadrupoles, dipoles, solenoids, correctors, multipoles and field maps push\n"
+            "each particle with its own momentum, as TraceWin does (a quadrupole focuses a particle of\n"
+            "momentum p by k p_ref / p; a dipole bends it on its own circle; drifts and maps use its own\n"
+            "time of flight).  Off: one matrix for every particle, as HELIX did before (reproduces older\n"
+            "results bit for bit).  Envelope runs follow it in field maps (their matrices are built from\n"
+            "pushed particles) and in the centroid's corrector kicks.  Locked while a run is going.")
         self._fixed_integ = QComboBox()
         self._fixed_integ.addItems(["kd", "dkd"])
         self._fixed_integ.setCurrentText("kd")
@@ -942,6 +955,11 @@ class ConvergenceTab(QWidget):
         settings_layout.addWidget(sec_fm)
         self._sections["Field maps (FieldMap3D)"] = sec_fm
 
+        sec_push = CollapsibleSection("Multiparticle push")
+        sec_push.addRow(self._per_particle_momentum)
+        settings_layout.addWidget(sec_push)
+        self._sections["Multiparticle push"] = sec_push
+
         sec_env = CollapsibleSection("Envelope solver")
         sec_env.addRow("Solver", self._fixed_env_solver)
         settings_layout.addWidget(sec_env)
@@ -980,6 +998,8 @@ class ConvergenceTab(QWidget):
         # Pick up lattice's current step_config when one loads, so the
         # settings panel starts out consistent with the .dat file.
         state.lattice_changed.connect(self._sync_step_from_lattice)
+        # the push is read by every magnet as it is passed: no switching it in the middle of a run
+        state.running_changed.connect(self._lock_momentum_while_running)
 
         # --- Scan controls --------------------------------------------
         controls = QGroupBox("Scan parameters")
@@ -1171,6 +1191,10 @@ class ConvergenceTab(QWidget):
         self._apply_fieldmap_sampling()
         self._fixed_csr.toggled.connect(_mark_dirty)
         self._drift_single_push.toggled.connect(_mark_dirty)
+        # saved in the project, and applied at once (mirrored into the environment, so error studies launched
+        # before any run spawn their workers with it)
+        self._per_particle_momentum.toggled.connect(_mark_dirty)
+        self._per_particle_momentum.toggled.connect(self._apply_momentum)
         self._rfq_solver.currentIndexChanged.connect(_mark_dirty)
         self._rfq_td_steps.valueChanged.connect(_mark_dirty)
         self._rfq_stats_acc.toggled.connect(_mark_dirty)
@@ -1377,6 +1401,16 @@ class ConvergenceTab(QWidget):
         self._update_sc_method_view()
 
     # ------------------------------------------------------------------
+    def _lock_momentum_while_running(self, running: bool) -> None:
+        from contextlib import suppress
+        with suppress(RuntimeError):                        # the widget is gone (app shutting down)
+            self._per_particle_momentum.setEnabled(not running)
+
+    def _apply_momentum(self, *_args) -> None:
+        """The multiparticle push of the checkbox, for this process and the workers it spawns."""
+        from linac_gen.core import momentum
+        momentum.set_enabled(self._per_particle_momentum.isChecked())
+
     def _apply_fieldmap_sampling(self, text: str | None = None) -> None:
         """Push the Sampling combo state into the process-global switch
         and the env var (spawned workers re-import and read the env).

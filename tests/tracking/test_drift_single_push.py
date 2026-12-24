@@ -57,18 +57,30 @@ def _m45(ref, s):
 
 
 # ---------------------------------------------------------------- single particles
-def test_circular_crossing_is_exact():
-    """x' = 10 mrad from the axis in a 1 mm pipe: the wall is reached at s = 100 mm."""
-    loss, p = _run(_one(xp=10.0, dw=0.01), _lat(True))
+@pytest.mark.parametrize("per_particle", [False, True], ids=["one-matrix", "per-particle"])
+def test_circular_crossing_is_exact(per_particle):
+    """x' = 10 mrad from the axis in a 1 mm pipe: the wall is reached at s = 100 mm, with the phase of the
+    push: the matrix slip, or the particle's own time of flight over its own path (100 mm sqrt(1 + x'^2))."""
+    from linac_gen.core import momentum
+    with momentum.setting(per_particle):
+        loss, p = _run(_one(xp=10.0, dw=0.01), _lat(True))
     assert loss is not None and loss["element_name"] == "D1"
     assert loss["s"] == pytest.approx(100.0, abs=1e-9)
     assert loss["x"] == pytest.approx(1.0, abs=1e-12) and loss["y"] == 0.0
     assert loss["energy"] == pytest.approx(3.0 + 0.01)
     # frozen on the wall, angles and energy untouched, phase advanced over 100 mm
     assert p[0] == pytest.approx(1.0, abs=1e-12) and p[1] == 10.0 and p[5] == 0.01
-    assert p[4] == pytest.approx(_m45(_ref(), 100.0) * 0.01, rel=1e-12)
+    ref = _ref()
+    if per_particle:
+        m = ref.species.mass
+        beta = lambda W: (W * (W + 2 * m)) ** 0.5 / (W + m)                       # noqa: E731
+        want = 360.0 / ref.wavelength * (100.0 * (1.0 + 1e-4) ** 0.5 / beta(3.01) - 100.0 / beta(3.0))
+        assert p[4] == pytest.approx(want, rel=1e-9)
+    else:
+        assert p[4] == pytest.approx(_m45(ref, 100.0) * 0.01, rel=1e-12)
     # the sub-stepped reference records the bundle end (20 mm bundles at 100/50)
-    loss_off, _ = _run(_one(xp=10.0, dw=0.01), _lat(False))
+    with momentum.setting(per_particle):
+        loss_off, _ = _run(_one(xp=10.0, dw=0.01), _lat(False))
     assert loss_off["s"] == pytest.approx(120.0) and 0.0 <= loss_off["s"] - loss["s"] <= 20.0
 
 
@@ -106,14 +118,24 @@ def test_entering_parallel_or_never_reaching_the_wall_survives(kw):
 
 
 def test_survivor_coordinates_equal_the_plain_drift_map():
-    beam = _one(x=0.2, xp=1.0, y=-0.1, yp=0.5, dphi=2.0, dw=0.01)
-    expected = beam.particles[0].copy()
+    """The one-matrix push is the drift map bit for bit; with each particle's own momentum the positions and
+    angles are the same and the phase is the particle's own time of flight (linac_gen.core.momentum)."""
+    from linac_gen.core import momentum
     d = Drift("D1", length=200.0, aperture=1.0)
     ref = _ref()
-    expected = d.transfer_matrix(ref, ds=200.0) @ expected
-    loss, p = _run(beam, _lat(True, second=False))
-    assert loss is None
-    assert np.array_equal(p, expected)
+    for per_particle in (False, True):
+        with momentum.setting(per_particle):
+            beam = _one(x=0.2, xp=1.0, y=-0.1, yp=0.5, dphi=2.0, dw=0.01)
+            start = beam.particles[0].copy()
+            expected = d.transfer_matrix(ref, ds=200.0) @ start
+            loss, p = _run(beam, _lat(True, second=False))
+        assert loss is None
+        if per_particle:
+            expected[4] = start[4] + momentum.phase_slip_deg(ref, np.array([start[5]]), 200.0,
+                                                             np.array([(start[1] ** 2 + start[3] ** 2) * 1e-6]))[0]
+            np.testing.assert_allclose(p, expected, rtol=1e-14, atol=1e-14)
+        else:
+            assert np.array_equal(p, expected)
 
 
 def test_downstream_drift_does_not_record_again():
@@ -288,16 +310,22 @@ def test_non_finite_angles_do_not_warn_and_are_lost_at_the_exit_check():
     # the exit, an infinite one turns to NaN in the push and is kept by both (the
     # recorder is not involved: its eigen-emittances reject non-finite coordinates
     # in either mode)
+    # With each particle's own momentum (linac_gen.core.momentum) the drift is pushed term by term, so an
+    # infinite angle gives an infinite position (not NaN from 0 * inf) and the exit check loses it in both walks.
+    from linac_gen.core import momentum
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        for kw, expect_lost in ((dict(xp=1e200), True), (dict(xp=np.inf), False), (dict(yp=-np.inf), False)):
-            fates = []
-            for flag in (True, False):
-                beam = _one(**kw)
-                lat = _lat(flag, second=False)
-                Tracker(lat, beam)._track_element(lat.elements[0])
-                fates.append(beam.n_alive == 0)
-            assert fates == [expect_lost, expect_lost], (kw, fates)
+        for per_particle in (False, True):
+            for kw, expect_lost in ((dict(xp=1e200), True), (dict(xp=np.inf), per_particle),
+                                    (dict(yp=-np.inf), per_particle)):
+                fates = []
+                for flag in (True, False):
+                    with momentum.setting(per_particle):
+                        beam = _one(**kw)
+                        lat = _lat(flag, second=False)
+                        Tracker(lat, beam)._track_element(lat.elements[0])
+                    fates.append(beam.n_alive == 0)
+                assert fates == [expect_lost, expect_lost], (kw, per_particle, fates)
 
 
 def test_loss_table_s_is_non_decreasing_with_analytic_losses():

@@ -5,6 +5,11 @@ beam centroid back to the design orbit.  Used in pairs (one
 horizontal, one vertical) at every BPM location for closed-orbit
 correction.
 
+!!! note "Multiparticle push"
+    In multiparticle runs each particle's kick is ∫B·dl over its own rigidity (electric: over its own β·c·Bρ). See [Tracking modes → Each particle's own momentum](../02_concepts/03_tracking_modes.md#each-particles-own-momentum);
+    `--one-matrix` (CLI), `per_particle_momentum: false` (project) or the Convergence tab restores the reference's
+    matrix for every particle.
+
 ## TL;DR
 
 | | TraceWin | HELIX |

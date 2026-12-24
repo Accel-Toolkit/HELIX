@@ -1585,6 +1585,7 @@ class InterphaseWindow(QMainWindow):
             "density_extent":   float(ct._density_extent.value()),
             "csr_enabled":      bool(ct._fixed_csr.isChecked()),
             "drift_single_push": bool(ct._drift_single_push.isChecked()),
+            "per_particle_momentum": bool(ct._per_particle_momentum.isChecked()),
             **ct.current_rfq_settings(),
         }
         # The undo record of scripts/sc_method_migrate.py --switch is not
@@ -1785,6 +1786,13 @@ class InterphaseWindow(QMainWindow):
             if "drift_single_push" in conv:
                 from linac_gen.cli.common import _as_bool
                 ct._drift_single_push.setChecked(_as_bool(conv["drift_single_push"]))
+            # the multiparticle push: like the RFQ solver below, a project without the key gets the default
+            # (the setting HELIX started with), never the previous project's
+            from linac_gen.cli.common import _as_bool
+            from linac_gen.core import momentum as _momentum
+            ct._per_particle_momentum.setChecked(
+                _as_bool(conv["per_particle_momentum"]) if "per_particle_momentum" in conv
+                else _momentum.default())
             # RFQ solver: like space charge, a key the project does not
             # store gets its default, never the previous project's
             from linac_gen.core.step_config import StepConfig as _Step
@@ -2373,13 +2381,13 @@ class InterphaseWindow(QMainWindow):
             QMessageBox.warning(self, "No lattice", "Load a lattice first."); return
         if not self._ensure_beam_config(): return
         import math
-        from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+        from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
         from linac_gen.core.reference import ReferenceParticle
         from linac_gen.distributions.factory import reference_config
         # a beam read from a .dst file starts from the file's energy, clock and Twiss,
         # as the multiparticle run does
         cfg = reference_config(self.state.beam_config)
-        species_map = {"proton": PROTON, "deuteron": DEUTERON, "H-": H_MINUS}
+        species_map = SPECIES_BY_NAME
         sp = species_map.get(cfg.species, PROTON)
         bg = math.sqrt(max((1 + cfg.energy / sp.mass) ** 2 - 1, 0.0))
         ref = ReferenceParticle(species=sp, w_kin=cfg.energy, frequency=cfg.frequency)
@@ -2414,6 +2422,7 @@ class InterphaseWindow(QMainWindow):
         _fm3.set_fieldmap_numerics(
             integrator=self.convergence_tab._fixed_integ.currentText(),
             interp=self.convergence_tab._fixed_interp.currentText())
+        self.convergence_tab._apply_momentum()   # each particle's own momentum or not
         self.state.set_running(True)
         self._toolbar.set_progress(0)
         env_solver = self.convergence_tab._fixed_env_solver.currentText()
@@ -2622,6 +2631,7 @@ class InterphaseWindow(QMainWindow):
             field_map_3d.set_fieldmap_numerics(
                 integrator=self.convergence_tab._fixed_integ.currentText(),
                 interp=self.convergence_tab._fixed_interp.currentText())
+            self.convergence_tab._apply_momentum()   # each particle's own momentum or not
             # Sampling implementation (fused C++ kernel vs legacy scipy) —
             # bitwise-identical results either way; runtime-switchable.
             _fused = (self.convergence_tab._fieldmap_sampling.currentText()
@@ -2869,6 +2879,7 @@ class InterphaseWindow(QMainWindow):
             field_map_3d.set_fieldmap_numerics(
                 integrator=self.convergence_tab._fixed_integ.currentText(),
                 interp=self.convergence_tab._fixed_interp.currentText())
+            self.convergence_tab._apply_momentum()   # each particle's own momentum or not
             _fused = (self.convergence_tab._fieldmap_sampling.currentText()
                       == "kernel")
             field_map_3d.use_fused_kernel(_fused)

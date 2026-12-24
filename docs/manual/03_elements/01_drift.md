@@ -4,6 +4,11 @@ A drift is field-free propagation: the beam coasts in a straight line
 with no transverse force.  The simplest element in the catalog and
 the one that makes up the majority of any real lattice.
 
+!!! note "Multiparticle push"
+    In multiparticle runs each particle's phase moves by its own time of flight along its straight path, L·√(1+x′²+y′²)/β. See [Tracking modes → Each particle's own momentum](../02_concepts/03_tracking_modes.md#each-particles-own-momentum);
+    `--one-matrix` (CLI), `per_particle_momentum: false` (project) or the Convergence tab restores the reference's
+    matrix for every particle.
+
 ## TL;DR (TraceWin users)
 
 | | TraceWin | HELIX |

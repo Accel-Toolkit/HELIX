@@ -284,19 +284,28 @@ def _cfg(n=1):
 
 
 def test_envelope_centroid_equals_multiparticle_centroid():
+    """The one-matrix push (--one-matrix) is the envelope's linear model: the same centroid to rounding.  The
+    per-particle push puts the particle on its exact circle, which the linear offset follows to first order in
+    the field error: here |field_rel| <= 2e-3, so they agree to that relative (measured 2.4e-5)."""
     from linac_gen.cli import common
+    from linac_gen.core import momentum
     from linac_gen.tracking.tracker import Tracker
     from linac_gen.core.beam import Beam
     lat = _lattice()
     env = common.run_envelope_sim(lat, _cfg())
     c_env = np.asarray(env.centroid[-1])
-    ref = common.build_ref(_cfg())
-    beam = Beam(ref=ref, n_particles=1, current=0.0)
-    beam.particles[:] = 0.0
-    rec = Tracker(copy.deepcopy(lat), beam, pic_solver="off").run()
-    c_mp = np.asarray(rec.centroid[-1])
     assert np.max(np.abs(c_env[:4])) > 0.05           # the errors steer
-    np.testing.assert_allclose(c_mp[:4], c_env[:4], rtol=1e-9, atol=1e-12)
+    for per_particle in (False, True):
+        with momentum.setting(per_particle):
+            ref = common.build_ref(_cfg())
+            beam = Beam(ref=ref, n_particles=1, current=0.0)
+            beam.particles[:] = 0.0
+            rec = Tracker(copy.deepcopy(lat), beam, pic_solver="off").run()
+        c_mp = np.asarray(rec.centroid[-1])
+        if per_particle:
+            assert np.max(np.abs(c_mp[:4] - c_env[:4])) <= 2e-3 * np.max(np.abs(c_env[:4]))
+        else:
+            np.testing.assert_allclose(c_mp[:4], c_env[:4], rtol=1e-9, atol=1e-12)
 
 
 def test_backtrack_undoes_errors_and_roll_exactly():

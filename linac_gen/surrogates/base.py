@@ -263,7 +263,7 @@ def _wrap180(deg: float) -> float:
 def species_name_of(mass_mev: float, charge: int) -> str | None:
     """The name of the species with this mass and charge, for a caller with only those."""
     from linac_gen.core import particle as pt
-    for p in (pt.PROTON, pt.H_MINUS, pt.DEUTERON):
+    for p in pt.SPECIES_BY_NAME.values():
         if p.charge == charge and abs(p.mass - float(mass_mev)) < 1e-6:
             return p.name
     return None
@@ -368,7 +368,32 @@ def settings_of(element, inputs) -> dict:
         value = _scalar(getattr(element, name))
         if value is not _NOT_SCALAR:
             out[name] = value
+    # The process-wide push (linac_gen.core.momentum) changes the linear matrix the weights learn only for an
+    # accelerating 1-D or superposed map (each particle's damping is taken at the step's start); there the key
+    # is held, and only when the per-particle push is on -- weights from before the setting existed (no key)
+    # stay valid with the one-matrix push, and everywhere else, whose matrix does not move.
+    from linac_gen.core import momentum
+    if momentum.enabled() and _matrix_follows_the_push(element):
+        out["per_particle_momentum"] = True
     return out
+
+
+def _matrix_follows_the_push(element) -> bool:
+    """Whether the linear matrix of ``element`` depends on the multiparticle push: a 1-D map (FieldMap) or a
+    superposed (not curved) map with an electric channel."""
+    from linac_gen.elements.curved_field_map import CurvedFieldMapCluster
+    from linac_gen.elements.field_map import FieldMap
+    from linac_gen.elements.superposed_field_map import SuperposedFieldMap
+
+    def electric(el) -> bool:
+        fd = getattr(el, "field_data", None)
+        return fd is not None and any(ch.is_electric for ch in fd.channels)
+
+    if isinstance(element, FieldMap):
+        return electric(element)
+    if isinstance(element, SuperposedFieldMap) and not isinstance(element, CurvedFieldMapCluster):
+        return any(electric(child) for _z0, child in getattr(element, "children", ()))
+    return False
 
 
 def _same_setting(a, b) -> bool:
@@ -1313,7 +1338,7 @@ class SurrogateFieldMap(FieldMapElement, nn.Module):
             from linac_gen.core import particle as pt
             from linac_gen.core.constants import C_LIGHT
             from linac_gen.core.reference import ReferenceParticle
-            species = next((p for p in (pt.PROTON, pt.H_MINUS, pt.DEUTERON)
+            species = next((p for p in pt.SPECIES_BY_NAME.values()
                             if p.charge == kin.charge and abs(p.mass - float(kin.mass)) < 1e-6),
                            None)
             if species is None:

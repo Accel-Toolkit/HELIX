@@ -162,10 +162,15 @@ def _measure(out: dict, key: str, make, ref_kw: dict) -> None:
         out[f"{key}|slice_zfrom|state"] = _state(el)
 
 
-def matrices() -> dict[str, np.ndarray]:
+def matrices(each: bool = False) -> dict[str, np.ndarray]:
+    """The pinned Jacobians, with the one-matrix push by default (linac_gen.core.momentum: the matrices are built
+    from pushed probe particles, so they follow the setting; the fixture is the one-matrix push's)."""
+    from linac_gen.core import momentum
     out: dict[str, np.ndarray] = {}
     saved_integ = FieldMap3D.integrator_kind
     saved_fused = fm3d_mod.fused_kernel_enabled()
+    setting = momentum.setting(each)
+    setting.__enter__()
     try:
         for ename, make in elements().items():
             for rn, ref_kw in REFS.items():
@@ -180,6 +185,7 @@ def matrices() -> dict[str, np.ndarray]:
                 else:
                     _measure(out, f"{ename}|{rn}", make, ref_kw)
     finally:
+        setting.__exit__(None, None, None)
         FieldMap3D.integrator_kind = saved_integ
         fm3d_mod.use_fused_kernel(saved_fused)
     return out

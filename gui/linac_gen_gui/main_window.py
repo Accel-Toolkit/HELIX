@@ -478,10 +478,10 @@ class MainWindow(QMainWindow):
         """Push (β, γ, m, λ_m) at the final step to the phase-space widget
         so it can render the (z, δ) TraceWin basis."""
         import math
-        from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+        from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
         from linac_gen.core.constants import C_LIGHT
 
-        species_map = {"proton": PROTON, "deuteron": DEUTERON, "H-": H_MINUS}
+        species_map = SPECIES_BY_NAME
         cfg = self._beam_config.get_beam_config()
         species = species_map.get(cfg.species, PROTON)
         mass = species.mass

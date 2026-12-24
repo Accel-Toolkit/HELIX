@@ -6,6 +6,11 @@ storage rings) or as the implementation of higher-pole content on
 [Quadrupole](02_quadrupole.md) elements (g3/g4/g5/g6 fields from
 TraceWin `.dat`).
 
+!!! note "Multiparticle push"
+    In multiparticle runs each particle feels the strengths scaled by p_ref/p (knl, ksl are normalised to the reference). See [Tracking modes → Each particle's own momentum](../02_concepts/03_tracking_modes.md#each-particles-own-momentum);
+    `--one-matrix` (CLI), `per_particle_momentum: false` (project) or the Convergence tab restores the reference's
+    matrix for every particle.
+
 ## TL;DR
 
 ```python

@@ -42,7 +42,7 @@ def add_arguments(p) -> None:
     p.add_argument("--freq", type=float, help="beam frequency (MHz)")
     p.add_argument("--n-particles", type=int, dest="n_particles",
                    help="number of macroparticles")
-    p.add_argument("--species", help="proton / deuteron / H-")
+    p.add_argument("--species", help="proton / deuteron / H- / electron")
     p.add_argument("--beam", action="append", default=[], metavar="NAME=VALUE",
                    help="fixed beam-config override (repeatable)")
     p.add_argument("--set", action="append", default=[], dest="set_",

@@ -4,6 +4,7 @@ from linac_gen.elements.base import TransferMapElement
 from linac_gen.elements.mixins import Misalignment
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.core.beam import Beam
+from linac_gen.core import momentum
 
 
 class Drift(TransferMapElement, Misalignment):
@@ -54,6 +55,9 @@ class Drift(TransferMapElement, Misalignment):
         beam.ref.s += L
         beam.ref.phi_s += 360.0 * L / (beam.ref.beta * beam.ref.wavelength)
         M = self.transfer_matrix(beam.ref, ds=L)
+        if momentum.enabled():
+            self.transport_each_momentum(beam, M, L)
+            return
         P = beam.particles
         if not beam.lost.any():
             # Same product as the masked form below (identical BLAS call and
@@ -63,3 +67,9 @@ class Drift(TransferMapElement, Misalignment):
         else:
             alive = beam.alive_mask
             P[alive] = (M @ P[alive].T).T
+
+    def transport_each_momentum(self, beam: Beam, M, L_mm: float) -> None:
+        """The drift with each particle's own momentum (``momentum.push_drift``): positions along the straight
+        path, the phase by each particle's own time of flight along it, as TraceWin's PARTRAN.  A negative ``L_mm``
+        is the exact undo (the backtracker's).  (``M`` is not used.)"""
+        momentum.push_drift(beam, L_mm)

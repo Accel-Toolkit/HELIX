@@ -23,7 +23,7 @@ def add_arguments(p) -> None:
     p.add_argument("ini", help="TraceWin project options file (<project>.ini)")
     p.add_argument("--beam", type=int, choices=(1, 2), default=1,
                    help="which of TraceWin's two input beams (default 1)")
-    p.add_argument("--species", choices=("proton", "deuteron", "H-"),
+    p.add_argument("--species", choices=("proton", "deuteron", "H-", "electron"),
                    help="override the particle-table match (needed for a "
                         "user-defined particle row)")
     p.add_argument("--lattice", metavar="DECK",

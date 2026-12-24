@@ -324,9 +324,9 @@ class MatchingTab(QWidget):
         sigma0 = None
         if not is_fallback:
             try:
-                from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+                from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
                 from linac_gen.core.reference import ReferenceParticle
-                sp_map = {"proton": PROTON, "deuteron": DEUTERON, "H-": H_MINUS}
+                sp_map = SPECIES_BY_NAME
                 sp = sp_map.get(cfg.species, PROTON)
                 from linac_gen.distributions.factory import reference_config
                 start = reference_config(cfg)   # a .dst beam: the file's energy and clock

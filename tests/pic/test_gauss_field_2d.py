@@ -156,7 +156,8 @@ def test_far_field_is_gauss_law(ratio):
 
 def test_dc_gauss_kick_of_a_near_round_beam_is_the_field():
     """The DC kick of a 7 %-asymmetric beam, the band where one side of the beam blew up beyond
-    about 3σ, is q E ds/(β²γ m c²) of the reference field for every particle, tails included."""
+    about 3σ, is q E ds/(β²γ³ m c²) of the reference field for every particle, tails included
+    (the beam's own magnetic field takes 1/γ² off its electric push)."""
     from linac_gen.core.beam import Beam
     from linac_gen.core.constants import C_LIGHT
     from linac_gen.core.particle import H_MINUS
@@ -177,7 +178,7 @@ def test_dc_gauss_kick_of_a_near_round_beam_is_the_field():
     ref = b.ref
     lam = 5.0e-3 / (ref.beta * C_LIGHT)
     pre = (abs(ref.species.charge) * ps.E_CHARGE * 10.0e-3
-           / (ref.beta ** 2 * ref.gamma * ref.species.mass * 1e6 * ps.E_CHARGE))
+           / (ref.beta ** 2 * ref.gamma ** 3 * ref.species.mass * 1e6 * ps.E_CHARGE))
     r = np.hypot((xs - cx) / 1.07, ys - cy)
     pick = np.concatenate([np.argsort(r)[-40:], rng.choice(n, 40, replace=False)])
     for i in pick:

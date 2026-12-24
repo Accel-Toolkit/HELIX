@@ -30,7 +30,7 @@ def add_arguments(p) -> None:
         common.add_tracewin_ini_argument(sp)
         sp.add_argument("--energy", type=float, help="kinetic energy (MeV) for a bare lattice file")
         sp.add_argument("--freq", type=float, help="beam frequency (MHz) for a bare lattice file")
-        sp.add_argument("--species", help="proton / deuteron / H-")
+        sp.add_argument("--species", help="proton / deuteron / H- / electron")
         sp.add_argument("--out", metavar="DIR", help="output folder (JSON, CSV, calibration; PNG with --plots)")
         sp.add_argument("--plots", action="store_true", help="write the figures into --out")
         sp.add_argument("-q", "--quiet", action="store_true", help="print only the per-plane summary lines")

@@ -502,7 +502,7 @@ class _Backtracker:
         if self._drift_single_push(element):
             ref_entry = entry.make_ref(species)
             M = np.asarray(element.transfer_matrix(ref_entry, ds=element.length), dtype=float)
-            self._apply_matrix(_invert(M, element.name))
+            self._undo_drift(element, ref_entry, _invert(M, element.name), element.length)
             return
         n_int = (cfg.integration_steps_for_length_mm(element.length)
                  if cfg is not None else 2)
@@ -524,18 +524,33 @@ class _Backtracker:
             M_rem_half_inv = _invert(np.asarray(
                 element.transfer_matrix(ref_entry, ds=remainder_len / 2),
                 dtype=float), element.name)
-            self._apply_matrix(M_rem_half_inv)
+            self._undo_drift(element, ref_entry, M_rem_half_inv, remainder_len / 2)
             self._apply_sc_kick_negated(remainder_len)
-            self._apply_matrix(M_rem_half_inv)
+            self._undo_drift(element, ref_entry, M_rem_half_inv, remainder_len / 2)
         elif remainder_len > 0:
             M_rem = np.asarray(
                 element.transfer_matrix(ref_entry, ds=remainder_len),
                 dtype=float)
-            self._apply_matrix(_invert(M_rem, element.name))
+            self._undo_drift(element, ref_entry, _invert(M_rem, element.name), remainder_len)
         for _ in range(n_bundles):
-            self._apply_matrix(M_half_inv)
+            self._undo_drift(element, ref_entry, M_half_inv, bundle_len / 2)
             self._apply_sc_kick_negated(bundle_len)
-            self._apply_matrix(M_half_inv)
+            self._undo_drift(element, ref_entry, M_half_inv, bundle_len / 2)
+
+    def _undo_drift(self, element, ref_entry, M_inv: np.ndarray, L_mm: float) -> None:
+        """Undo ``L_mm`` of a drift: with each particle's own momentum (``linac_gen.core.momentum``) the element's
+        exact per-particle undo (its time of flight taken back), otherwise the inverse matrix ``M_inv``."""
+        from linac_gen.core import momentum
+        undo = getattr(element, "transport_each_momentum", None)
+        if undo is None or not momentum.enabled():
+            self._apply_matrix(M_inv)
+            return
+        saved = self.beam.ref
+        self.beam.ref = ref_entry
+        try:
+            undo(self.beam, M_inv, -L_mm)
+        finally:
+            self.beam.ref = saved
 
     def _space_charge_active(self) -> bool:
         """True when ``_apply_sc_kick_negated`` would actually un-kick (its gates
@@ -618,15 +633,23 @@ class _Backtracker:
                 alive = self.beam.alive_mask
                 self.beam.particles[alive, :6] -= o_q
 
-        for _ in range(n):
-            _k_neg()
+        # Each particle's own momentum (linac_gen.core.momentum): the element undoes its own per-particle
+        # body exactly (it carries a dipole's field-error offset in it); otherwise M^-1 after the offset.
+        undo_each = getattr(element, "untrack_each_momentum", None)
+
+        def _body_neg() -> None:
+            if undo_each is not None and undo_each(self.beam, ref_entry, ds / 2):
+                return
             _o_neg()
             self._apply_matrix(M_q_inv)
+
+        for _ in range(n):
+            _k_neg()
+            _body_neg()
             _k_neg()
             self._apply_sc_kick_negated(ds)
             _k_neg()
-            _o_neg()
-            self._apply_matrix(M_q_inv)
+            _body_neg()
             _k_neg()
 
     def _untrack_field_map(self, element, entry, species) -> None:

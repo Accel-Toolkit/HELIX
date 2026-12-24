@@ -186,8 +186,10 @@ class FrozenGaussianKicker:
         q_abs = abs(ref.species.charge) * E_CHARGE
         Ex, Ey = _gauss_field_2d(xs * 1e-3, ys * 1e-3, sx_m, sy_m, lam)
         mc2_J = mass_MeV * 1e6 * E_CHARGE
+        # 1/γ²: the line charge's magnetic force cancels β² of its electric one
+        # (pic_solver.kick_continuous_2d); 3.4 at 800 MeV H⁻ before this fix
         pre = (self.sc_factor * q_abs * (ds_mm * 1e-3)
-               / (beta * beta * gamma * mc2_J))
+               / (beta * beta * gamma ** 3 * mc2_J))
         beam.particles[alive_idx, 1] += (pre * Ex) * 1e3
         beam.particles[alive_idx, 3] += (pre * Ey) * 1e3
 

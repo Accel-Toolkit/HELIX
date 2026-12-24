@@ -311,7 +311,13 @@ def test_drift_cadence_mirrors_forward(monkeypatch):
     from linac_gen.tracking import backtrack as bt
     from linac_gen.core.step_config import StepConfig
 
-    def counts(single_push, record_substeps=False):
+    from linac_gen.core import momentum
+
+    def counts(single_push, record_substeps=False, per_particle=False):
+        with momentum.setting(per_particle):
+            return _counts(single_push, record_substeps, per_particle)
+
+    def _counts(single_push, record_substeps, per_particle):
         lat = Lattice()
         lat.step_config = StepConfig(drift_single_push=single_push)
         lat.add(Drift("D1", 200.0))
@@ -326,24 +332,28 @@ def test_drift_cadence_mirrors_forward(monkeypatch):
         with patch.object(Drift, "track", spy_track):
             Tracker(lat, beam, record_substeps=record_substeps).run()
         bwd = {"mat": 0, "kick": 0}
-        orig_m, orig_k = bt._Backtracker._apply_matrix, bt._Backtracker._apply_sc_kick_negated
+        # one inverse map per forward push: the matrix, or with each particle's own momentum the element's
+        # exact undo (_undo_drift), counted where it is made
+        name = "_undo_drift" if per_particle else "_apply_matrix"
+        orig_m, orig_k = getattr(bt._Backtracker, name), bt._Backtracker._apply_sc_kick_negated
 
-        def spy_m(self, M):
+        def spy_m(self, *a):
             bwd["mat"] += 1
-            return orig_m(self, M)
+            return orig_m(self, *a)
 
         def spy_k(self, ds_mm):
             bwd["kick"] += 1
             return orig_k(self, ds_mm)
 
-        with patch.object(bt._Backtracker, "_apply_matrix", spy_m), \
+        with patch.object(bt._Backtracker, name, spy_m), \
                 patch.object(bt._Backtracker, "_apply_sc_kick_negated", spy_k):
             backtrack_distribution(lat, beam, _make_ref(), record_substeps=record_substeps)
         return fwd["n"], bwd["mat"], bwd["kick"]
 
-    assert counts(True) == (1, 1, 0)
-    assert counts(False) == (20, 20, 10)
-    assert counts(True, record_substeps=True) == (20, 20, 10)
+    for per_particle in (False, True):
+        assert counts(True, per_particle=per_particle) == (1, 1, 0)
+        assert counts(False, per_particle=per_particle) == (20, 20, 10)
+        assert counts(True, record_substeps=True, per_particle=per_particle) == (20, 20, 10)
 
 
 # ---------------------------------------------------------------------------

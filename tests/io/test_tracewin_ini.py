@@ -271,9 +271,14 @@ def test_negative_eps_z_is_refused_not_dc(tmp_path):
 
 def test_unknown_species_name_is_refused():
     ini = load_tracewin_ini(ADS)
-    for bad in ("electron", "Proton", "h-"):
+    for bad in ("muon", "Proton", "h-"):
         with pytest.raises(ValueError, match="species must be one of"):
             to_beam_config(ini, species=bad)
+    # "electron" is a species now: asking for it on this proton project is the
+    # explicit override, accepted with the warning that names the .ini's row
+    cfg, warns = to_beam_config(ini, species="electron")
+    assert cfg.species == "electron"
+    assert any("requested; the .ini particle row is" in w for w in warns)
 
 
 def test_alpha_z_sign_from_the_cross_term():

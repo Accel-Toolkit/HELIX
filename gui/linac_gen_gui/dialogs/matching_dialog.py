@@ -184,9 +184,9 @@ class MatchingDialog(QDialog):
 
     def _get_ref(self):
         from linac_gen.core.reference import ReferenceParticle
-        from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+        from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
         config = self._beam_config_widget.get_beam_config()
-        species_map = {"proton": PROTON, "deuteron": DEUTERON, "H-": H_MINUS}
+        species_map = SPECIES_BY_NAME
         species = species_map.get(config.species, PROTON)
         return ReferenceParticle(species=species, w_kin=config.energy,
                                  frequency=config.frequency), config

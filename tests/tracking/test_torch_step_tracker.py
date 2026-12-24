@@ -20,6 +20,15 @@ from linac_gen.core.simulation import Simulation
 from linac_gen.elements.drift import Drift
 from linac_gen.elements.quadrupole import Quadrupole
 from linac_gen.io.tracewin_parser import parse_tracewin
+
+
+@pytest.fixture(autouse=True)
+def _one_matrix_numpy_tracker():
+    """The torch tracker pushes every particle with the reference's one matrix (it is linear by design, see
+    torch_step_tracker); the numpy tracker it is compared with does the same with the per-particle push off."""
+    from linac_gen.core import momentum
+    with momentum.setting(False):
+        yield
 from linac_gen.tracking.torch_step_tracker import (
     DifferentiableStepTracker, track_beam_torch_stepwise,
 )

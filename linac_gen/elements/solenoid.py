@@ -6,6 +6,7 @@ from linac_gen.elements.base import TransferMapElement
 from linac_gen.elements.mixins import Misalignment, FieldError
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.core.beam import Beam, transport_alive
+from linac_gen.core import momentum
 from linac_gen.units import FIELD_ZERO_TOL
 
 
@@ -121,4 +122,61 @@ class Solenoid(TransferMapElement, Misalignment, FieldError):
         beam.ref.s += L
         beam.ref.phi_s += 360.0 * L / (beam.ref.beta * beam.ref.wavelength)
         M = self.transfer_matrix(beam.ref, ds=L)
-        transport_alive(beam, M)
+        if momentum.enabled():
+            self._transport_each_momentum(beam, M, L)
+        else:
+            transport_alive(beam, M)
+
+    def untrack_each_momentum(self, beam: Beam, ref: ReferenceParticle, L_mm: float) -> bool:
+        """Exact inverse of the per-particle body over ``L_mm`` (the backtracker's undo of a slice): each
+        particle's own 4x4 inverted.  False, doing nothing, when the per-particle push is off or the slice has no
+        field (the caller then inverts the matrix)."""
+        if not momentum.enabled() or L_mm * 1e-3 == 0.0:
+            return False
+        saved = beam.ref
+        beam.ref = ref
+        try:
+            if abs(self.effective_field) < FIELD_ZERO_TOL:
+                momentum.push_drift(beam, -L_mm)            # no field: the drift's exact undo
+            else:
+                self._transport_each_momentum(beam, None, L_mm, inverse=True)
+        finally:
+            beam.ref = saved
+        return True
+
+    def _transport_each_momentum(self, beam: Beam, M: np.ndarray, L_mm: float, inverse: bool = False) -> None:
+        """The hard-edge solenoid of :meth:`transfer_matrix` with each particle's own momentum
+        (``linac_gen.core.momentum``): k_s = q B / (2 Brho) scaled by p_ref / p for each particle -- the push
+        TraceWin gives (its particles through a solenoid equal this matrix built at each particle's own energy to
+        0.001 urad).  The phase and energy rows are the matrix's ``M``.  ``inverse``: each particle's 4x4 is
+        inverted (the backtracker's undo).  (``M`` is not used.)"""
+        ref = beam.ref
+        L_m = L_mm * 1e-3
+        if L_m == 0.0:
+            return
+        if abs(self.effective_field) < FIELD_ZERO_TOL:
+            momentum.push_drift(beam, L_mm)              # no field: a drift with each particle's own time of flight
+            return
+        alive = ~beam.lost
+        P = beam.particles[alive]
+        if P.shape[0] == 0:
+            return
+        charge_sign = 1 if ref.species.charge > 0 else -1
+        k = charge_sign * self.effective_field / (2 * ref.brho) * momentum.ref_over_own(ref, P[:, 5])
+        phi = k * L_m
+        C, S = np.cos(phi), np.sin(phi)
+        T = np.empty((len(P), 4, 4))
+        T[:, 0, 0], T[:, 0, 1], T[:, 0, 2], T[:, 0, 3] = C * C, C * S / k, S * C, S * S / k
+        T[:, 1, 0], T[:, 1, 1], T[:, 1, 2], T[:, 1, 3] = -k * S * C, C * C, -k * S * S, S * C
+        T[:, 2, 0], T[:, 2, 1], T[:, 2, 2], T[:, 2, 3] = -S * C, -S * S / k, C * C, C * S / k
+        T[:, 3, 0], T[:, 3, 1], T[:, 3, 2], T[:, 3, 3] = k * S * S, -S * C, -k * S * C, C * C
+        if inverse:
+            T = np.linalg.inv(T)
+        out = np.empty_like(P)
+        out[:, :4] = np.einsum("nij,nj->ni", T, P[:, :4])
+        # the phase: each particle's own speed along the axis, without the longer path of its helix -- as TraceWin
+        # (its particles through a solenoid: 2e-4 deg rms from this, 0.03 deg with the helix's path,
+        # TraceWin's one-element runs); it depends on the energy alone, so the undo is exact
+        out[:, 4] = P[:, 4] + momentum.phase_slip_deg(ref, P[:, 5], -L_mm if inverse else L_mm)
+        out[:, 5] = P[:, 5]
+        beam.particles[alive] = out

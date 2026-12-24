@@ -41,6 +41,7 @@ import math
 import warnings
 
 import numpy as np
+from linac_gen.core import momentum
 
 from linac_gen.elements.base import FieldMapElement, angle_nearest, wrap_deg
 from linac_gen.elements.field_map import (P_CLOCK, P_ENTRANCE, FieldMap, _C_LIGHT,
@@ -352,6 +353,7 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
 
         # ---- Reference advance (summed on-axis electric) ---------------
         dW_ref = self._onaxis_dW(ref, z_mid, phi_s_mid, ds_m)
+        w_start = ref.w_kin            # the step's start, for each particle's own damping
         ref.w_kin += dW_ref
         ref.s += ds
         if wavelength > 0:
@@ -419,7 +421,8 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
                     By_tot += scale * phasor * Fy_p
                     Bz_tot += scale * phasor * Fz_p
 
-                cross = child._sample_cart_cross(ch_enum, ch, xs, ys, z_file)
+                cross = child._sample_cart_cross(ch_enum, ch, xs, ys, z_file,
+                                                 freq_mhz=ref.frequency)
                 if cross is not None:
                     Fx_c, Fy_c, Fz_c = cross
                     if ch_enum.is_electric:
@@ -435,21 +438,31 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
 
         # ---- Single-slice physics (byte-mirror of field_map.py:653-701)
         dW_i = charge_num * Ez_tot * ds_m
+        # Each particle's own momentum (linac_gen.core.momentum), as in field_map.track_rk4: its own beta, gamma
+        # at the step's start in the damping, at its end in the kick, its own time of flight after the drift.
+        each = momentum.enabled()
+        if each:
+            beta_d, gamma_d = momentum.beta_gamma_at(w_start, mass_MeV, beam.particles[alive, 5])
         beam.particles[alive, 5] += dW_i - dW_ref
 
-        if ref.beta > 0 and ref.gamma > 0 and mass_MeV > 0:
+        if each:
+            beta_e, gamma_e = momentum.beta_gamma_at(ref.w_kin, mass_MeV, beam.particles[alive, 5])
+            damp = 1.0 / (1.0 + dW_i / (beta_d * beta_d * gamma_d * mass_MeV))
+            beam.particles[alive, 1] *= damp
+            beam.particles[alive, 3] *= damp
+        elif ref.beta > 0 and ref.gamma > 0 and mass_MeV > 0:
             damp = 1.0 / (1.0 + dW_i / (ref.beta ** 2 * ref.gamma * mass_MeV))
             beam.particles[alive, 1] *= damp
             beam.particles[alive, 3] *= damp
 
-        if wavelength > 0 and ref.beta > 0 and ref.gamma > 0:
+        if not each and wavelength > 0 and ref.beta > 0 and ref.gamma > 0:
             slip = -360.0 * ds / (ref.beta ** 3 * ref.gamma ** 3
                                   * mass_MeV * wavelength)
             beam.particles[alive, 4] += slip * beam.particles[alive, 5]
 
-        beta = ref.beta
-        gamma = ref.gamma
-        if beta > 0 and gamma > 0:
+        beta = beta_e if each else ref.beta
+        gamma = gamma_e if each else ref.gamma
+        if each or (beta > 0 and gamma > 0):
             factor_E = ds_m / (gamma * beta * beta * mass_MeV)
             factor_B = ds_m * _C_LIGHT / (gamma * beta * mass_MeV)
 
@@ -480,6 +493,10 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
 
         beam.particles[alive, 0] += beam.particles[alive, 1] * ds_m
         beam.particles[alive, 2] += beam.particles[alive, 3] * ds_m
+        if each and wavelength > 0:
+            xp_f, yp_f = beam.particles[alive, 1], beam.particles[alive, 3]
+            beam.particles[alive, 4] += momentum.phase_slip_deg(
+                ref, beam.particles[alive, 5], ds, (xp_f * xp_f + yp_f * yp_f) * 1e-6)
 
     # ------------------------------------------------------------------ #
     #  Reference-particle walks
@@ -877,12 +894,20 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
         if not np.any(alive):
             return
 
+        # each particle's own momentum (linac_gen.core.momentum): its time of flight, applied last, comes off
+        # first -- the slopes and energy it used are the current ones
+        each = momentum.enabled()
+        if each and wavelength > 0:
+            xp_f, yp_f = beam.particles[alive, 1], beam.particles[alive, 3]
+            beam.particles[alive, 4] -= momentum.phase_slip_deg(
+                ref1, beam.particles[alive, 5], ds, (xp_f * xp_f + yp_f * yp_f) * 1e-6)
+
         # a. un-drift (angles unchanged since the forward drift)
         beam.particles[alive, 0] -= beam.particles[alive, 1] * ds_m
         beam.particles[alive, 2] -= beam.particles[alive, 3] * ds_m
 
         # b. un-slip (forward slip used the post-kick ΔW — current column)
-        if wavelength > 0 and ref1.beta > 0 and ref1.gamma > 0:
+        if not each and wavelength > 0 and ref1.beta > 0 and ref1.gamma > 0:
             slip = -360.0 * ds / (ref1.beta ** 3 * ref1.gamma ** 3
                                   * mass_MeV * wavelength)
             beam.particles[alive, 4] -= slip * beam.particles[alive, 5]
@@ -942,7 +967,7 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
                     By_tot += scale * phasor * Fy_p
                     Bz_tot += scale * phasor * Fz_p
                 cross = child._sample_cart_cross(ch_enum, ch, xs, ys,
-                                                 z_file)
+                                                 z_file, freq_mhz=ref0.frequency)
                 if cross is not None:
                     Fx_c, Fy_c, Fz_c = cross
                     if ch_enum.is_electric:
@@ -959,8 +984,14 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
         dW_i = charge_num * Ez_tot * ds_m
 
         # d/e. un-Lorentz ⊕ un-damp (2×2 solve, then divide out damp)
-        beta1, gamma1 = ref1.beta, ref1.gamma
-        if beta1 > 0 and gamma1 > 0:
+        if each:
+            beta1, gamma1 = momentum.beta_gamma_at(ref1.w_kin, mass_MeV, beam.particles[alive, 5])
+            # the damping took each particle's own beta, gamma at the step's start (its offset before the kick)
+            beta0d, gamma0d = momentum.beta_gamma_at(ref0.w_kin, mass_MeV,
+                                                     beam.particles[alive, 5] - (dW_i - dW_ref))
+        else:
+            beta1, gamma1 = ref1.beta, ref1.gamma
+        if each or (beta1 > 0 and gamma1 > 0):
             factor_E = ds_m / (gamma1 * beta1 * beta1 * mass_MeV)
             factor_B = ds_m * _C_LIGHT / (gamma1 * beta1 * mass_MeV)
             if self._static_b:
@@ -986,7 +1017,11 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
         else:
             xp_d = beam.particles[alive, 1]
             yp_d = beam.particles[alive, 3]
-        if beta1 > 0 and gamma1 > 0 and mass_MeV > 0:
+        if each:
+            damp = 1.0 / (1.0 + dW_i / (beta0d * beta0d * gamma0d * mass_MeV))
+            xp_d = xp_d / damp
+            yp_d = yp_d / damp
+        elif beta1 > 0 and gamma1 > 0 and mass_MeV > 0:
             damp = 1.0 / (1.0 + dW_i / (beta1 ** 2 * gamma1 * mass_MeV))
             xp_d = xp_d / damp
             yp_d = yp_d / damp

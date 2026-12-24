@@ -53,6 +53,9 @@ def _write_provenance(f, lattice_path=None, seed=None, sc_config=None,
     prov.attrs["numpy_version"] = np.__version__
     prov.attrs["h5py_version"] = h5py.__version__
     prov.attrs["written"] = datetime.datetime.now().astimezone().isoformat()
+    # each particle's own momentum in magnets and field maps, or the reference's one matrix (--one-matrix)
+    from linac_gen.core import momentum
+    prov.attrs["per_particle_momentum"] = bool(momentum.enabled())
     if lattice_path:
         try:
             h = hashlib.sha256()

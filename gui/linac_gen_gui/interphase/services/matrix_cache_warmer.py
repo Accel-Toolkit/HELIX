@@ -26,12 +26,12 @@ from typing import Any
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.tracking.matrix_tracking import compute_transfer_matrix
 
 
-_SPECIES_MAP = {"proton": PROTON, "deuteron": DEUTERON, "H-": H_MINUS}
+_SPECIES_MAP = SPECIES_BY_NAME
 
 
 def _build_ref(beam_config: Any) -> ReferenceParticle:

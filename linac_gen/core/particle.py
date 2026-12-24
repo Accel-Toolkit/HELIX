@@ -22,3 +22,16 @@ DEUTERON = Particle(mass=1875.61294, charge=1, name="deuteron")  # CODATA 2018 v
 # a bug: it made every H⁻ beam fly 0.05% fast (wrong TOF/RF phasing) and
 # shifted Bρ by −0.05% (wrong quad focusing).
 H_MINUS = Particle(mass=M_PROTON + 2.0 * M_ELECTRON, charge=-1, name="H-")
+# Electron, CODATA 2018 rest mass (0.51099895 MeV), as TraceWin's electron.
+ELECTRON = Particle(mass=M_ELECTRON, charge=-1, name="electron")
+
+#: Every species a project, the command line, the GUI or the assistant can
+#: name, by that name.  The order is the order of the GUI's species boxes
+#: (new species go at the end, so a stored box index keeps its meaning).
+SPECIES_BY_NAME = {
+    "proton": PROTON,
+    "deuteron": DEUTERON,
+    "H-": H_MINUS,
+    "electron": ELECTRON,
+}
+SPECIES_NAMES = tuple(SPECIES_BY_NAME)

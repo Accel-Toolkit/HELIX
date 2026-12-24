@@ -3,6 +3,11 @@
 A dipole bends the beam.  Used in transfer lines (BTL — beam-transport
 lines), dump lines, and any place the trajectory must change direction.
 
+!!! note "Multiparticle push"
+    In multiparticle runs each particle follows its own circle between the radial faces (field index 0); the matrix below is the reference's linearisation, which envelope runs use. See [Tracking modes → Each particle's own momentum](../02_concepts/03_tracking_modes.md#each-particles-own-momentum);
+    `--one-matrix` (CLI), `per_particle_momentum: false` (project) or the Convergence tab restores the reference's
+    matrix for every particle.
+
 ## TL;DR (TraceWin users)
 
 | | TraceWin | HELIX |

@@ -1879,9 +1879,9 @@ class _DispersionPopup(_PopupPlot):
         if cfg is None:
             return None, "Set a beam config (Beam tab) first."
         try:
-            from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+            from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
             from linac_gen.core.reference import ReferenceParticle
-            sp_map = {"proton": PROTON, "deuteron": DEUTERON, "H-": H_MINUS}
+            sp_map = SPECIES_BY_NAME
             sp = sp_map.get(cfg.species, PROTON)
             from linac_gen.distributions.factory import reference_config
             start = reference_config(cfg)     # a .dst beam: the file's energy and clock
@@ -3792,10 +3792,10 @@ class _PhaseAdvancePopup(_CoupledWalkMixin, _PopupPlot):
 
         # Build a ReferenceParticle from the beam config (a .dst beam: the file's).
         try:
-            from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+            from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
             from linac_gen.core.reference import ReferenceParticle
             from linac_gen.distributions.factory import reference_config
-            sp_map = {"proton": PROTON, "deuteron": DEUTERON, "H-": H_MINUS}
+            sp_map = SPECIES_BY_NAME
             sp = sp_map.get(cfg.species, PROTON)
             start = reference_config(cfg)
             ref = ReferenceParticle(species=sp, w_kin=start.energy,
@@ -4030,14 +4030,13 @@ def _beam_inputs_from_config(cfg):
     """``(ref, initial)`` from a BeamConfig, exactly as
     ``app._run_envelope`` builds them (species map, normalized→geometric
     ε via βγ, DC/continuous metadata included)."""
-    from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+    from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
     from linac_gen.core.reference import ReferenceParticle
     from linac_gen.distributions.factory import reference_config
     # a beam read from a .dst file: the file's energy, clock, Twiss and centroid, as
     # app._run_envelope and the multiparticle run take them
     cfg = reference_config(cfg)
-    sp = {"proton": PROTON, "deuteron": DEUTERON,
-          "H-": H_MINUS}.get(getattr(cfg, "species", "proton"), PROTON)
+    sp = SPECIES_BY_NAME.get(getattr(cfg, "species", "proton"), PROTON)
     ref = ReferenceParticle(species=sp, w_kin=cfg.energy,
                             frequency=cfg.frequency)
     bg = max(float(ref.bg), 1e-30)
@@ -4679,10 +4678,10 @@ class _TuneDepressionPopup(_CoupledWalkMixin, _PopupPlot):
             return
 
         try:
-            from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+            from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
             from linac_gen.core.reference import ReferenceParticle
             from linac_gen.distributions.factory import reference_config
-            sp_map = {"proton": PROTON, "deuteron": DEUTERON, "H-": H_MINUS}
+            sp_map = SPECIES_BY_NAME
             sp = sp_map.get(cfg.species, PROTON)
             start = reference_config(cfg)     # a .dst beam: the file's energy and clock
             ref = ReferenceParticle(species=sp, w_kin=start.energy,
@@ -7423,9 +7422,8 @@ def _zdelta_scale(ref, cfg):
     except (AttributeError, TypeError, ValueError):
         if cfg is None:
             return None
-        from linac_gen.core.particle import DEUTERON, H_MINUS, PROTON
-        mass = {"proton": PROTON, "deuteron": DEUTERON,
-                "H-": H_MINUS}.get(cfg.species, PROTON).mass
+        from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
+        mass = SPECIES_BY_NAME.get(cfg.species, PROTON).mass
         gamma = 1 + cfg.energy / mass
         beta = math.sqrt(max(1 - 1 / (gamma * gamma), 0.0))
         wl_m = C_LIGHT / (cfg.frequency * 1e6)

@@ -55,8 +55,9 @@ def _install_hint() -> str:
             "set HELIX_LATTIX_ROOT to a checkout "
             f"(also looked for a Translator checkout at: {looked})")
 
-#: species names HELIX can track; everything else (electron, positron, ...)
-#: is refused with a message that names the deck's reference
+#: species names this import converts strengths for; everything else (electron,
+#: positron, ...) is refused with a message that names the deck's reference.
+#: HELIX tracks electrons, but this path is not checked for them yet.
 _HELIX_SPECIES = {"proton", "h-", "deuteron"}
 _SPECIES_ALIASES = {"p": "proton", "hminus": "h-", "h_minus": "h-", "h^-": "h-",
                     "#1h-": "h-", "d": "deuteron"}
@@ -195,7 +196,7 @@ def parse_with_lattix(path, *, species: str | None = None, w_kin: float | None =
         lat.reference.rf_frequency_Hz = float(frequency) * 1e6
     if use_species not in _HELIX_SPECIES:
         raise ValueError(
-            f"HELIX has no {use_species} model; this deck's reference particle is "
+            f"this import does not convert {use_species} decks yet; the deck's reference particle is "
             f"{deck_species} at {deck_w_mev:.6g} MeV "
             f"({FORMATS[fmt].description}). Re-open it with species=proton, h- or "
             f"deuteron (CLI/assistant: parse_with_lattix(..., species=...)).")

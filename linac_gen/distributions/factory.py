@@ -18,7 +18,7 @@ import numpy as np
 from linac_gen.core.config import BeamConfig
 from linac_gen.core.beam import Beam
 from linac_gen.core.reference import ReferenceParticle
-from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+from linac_gen.core.particle import SPECIES_BY_NAME
 from linac_gen.distributions.gaussian import generate_gaussian
 from linac_gen.distributions.waterbag import generate_waterbag
 from linac_gen.distributions.kv import generate_kv
@@ -39,11 +39,7 @@ def _dst_note(path, message: str, *args) -> None:
         _DST_NOTES.add(key)
         _log.warning(message, *args)
 
-SPECIES_MAP = {
-    "proton": PROTON,
-    "deuteron": DEUTERON,
-    "H-": H_MINUS,
-}
+SPECIES_MAP = SPECIES_BY_NAME
 
 _DIST_MAP = {
     "gaussian": generate_gaussian,
@@ -327,10 +323,12 @@ def create_beam(config: BeamConfig, seed: int = None) -> Beam:
                     "loaded .dst: using file's frequency %.3f MHz "
                     "(lgproj had %.3f MHz)", file_freq, config.frequency,
                 )
-            if abs(file_mc2 - species.mass) > 1.0:
+            # 0.1 % of the rest mass, at most 1 MeV: 0.94 MeV for p and H- (a
+            # proton-mass file for H- is flagged), 0.5 keV for the electron
+            if abs(file_mc2 - species.mass) > min(1.0, 1e-3 * species.mass):
                 _log.warning(
-                    "loaded .dst: mc² in file (%.3f MeV) differs from "
-                    "species '%s' rest mass (%.3f MeV) by >1 MeV",
+                    "loaded .dst: mc² in file (%.6g MeV) differs from "
+                    "species '%s' rest mass (%.6g MeV)",
                     file_mc2, species_key, species.mass,
                 )
             ref = ReferenceParticle(

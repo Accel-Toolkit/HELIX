@@ -33,7 +33,7 @@ import math
 import re
 
 from linac_gen.core.lattice import Lattice
-from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+from linac_gen.core.particle import PROTON, DEUTERON, ELECTRON, H_MINUS
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.elements.drift import Drift
 from linac_gen.elements.quadrupole import Quadrupole
@@ -51,7 +51,7 @@ from linac_gen.io.madx_parser import (
 )
 
 _SPECIES = {"proton": PROTON, "h-": H_MINUS, "hminus": H_MINUS,
-            "deuteron": DEUTERON}
+            "deuteron": DEUTERON, "electron": ELECTRON, "e-": ELECTRON}
 
 # Elegant's default cavity frequency when a cavity omits FREQ (matches
 # Cheetah's from_elegant default of 500 MHz).

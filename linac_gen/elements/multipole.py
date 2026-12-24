@@ -1,6 +1,7 @@
 """General thin 2n-pole kick element (Multipole)."""
 import math
 import numpy as np
+from linac_gen.core import momentum
 from linac_gen.elements.base import ThinKickElement
 
 
@@ -100,6 +101,13 @@ class Multipole(ThinKickElement):
             dxp_rot = c * dxp - s * dyp
             dyp_rot = s * dxp + c * dyp
             dxp, dyp = dxp_rot, dyp_rot
+
+        if momentum.enabled():
+            # knl / ksl are normalised to the reference momentum: a particle of momentum p feels p_ref / p of them.
+            # Its energy is not changed by the kick, so inverse_kick recomputes the same factor.
+            r = momentum.ref_over_own(beam.ref, beam.particles[alive, 5])
+            dxp = dxp * r
+            dyp = dyp * r
 
         return alive, dxp * 1e3, dyp * 1e3   # mrad
 

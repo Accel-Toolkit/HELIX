@@ -3,6 +3,7 @@
 
 Supports geometries:
   * 1  — 1-D on-axis tabulation; paraxial off-axis via Er = -(r/2)·dFz/dz
+          and, for an RF electric map, Bθ = (r/2c²)·∂Ez/∂t (_paraxial_b_theta)
   * 4  — 2-D cyl E-type (rf_E) with bilinear (r, z) interpolation;
           optional Fq = Bθ (TM-mode cross-field component)
   * 5  — 2-D cyl B-type (rf_B) with bilinear (r, z) interpolation;
@@ -31,6 +32,7 @@ import os
 import sys
 
 import numpy as np
+from linac_gen.core import momentum
 
 from linac_gen.elements.base import FieldMapElement as FieldMapBase
 from linac_gen.elements.base import angle_nearest, wrap_deg
@@ -116,6 +118,24 @@ def _kernel_has_bz_turn() -> bool:
             return False
         _BZ_TURN_KERNEL = bool(getattr(_k, "bz_turn", False))
     return _BZ_TURN_KERNEL
+
+
+_EACH_KERNEL = None
+
+
+def _kernel_has_each_momentum() -> bool:
+    """True when the compiled module's steps take each particle's own beta, gamma (``each=``,
+    linac_gen.core.momentum); a module built before it has no ``each_momentum`` attribute and the numpy step
+    runs.  A failed import is not cached (on macOS the module loads only after torch)."""
+    global _EACH_KERNEL
+    if _EACH_KERNEL is None:
+        try:
+            import linac_gen._fieldmap_kernels as _k
+        except ImportError:
+            return False
+        # the 1-D step's damping at the step's start (w_damp=) came with the second build
+        _EACH_KERNEL = bool(getattr(_k, "each_momentum_damp_start", False))
+    return _EACH_KERNEL
 
 
 def _bilinear_2d(Fz_grid: np.ndarray, r_axis: np.ndarray, z_axis: np.ndarray,
@@ -673,7 +693,7 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
 
     def _sample_cart_cross(self, ch_enum: Channel, ch: FieldChannel,
                            xs: np.ndarray, ys: np.ndarray,
-                           z_pos: float):
+                           z_pos: float, freq_mhz: float | None = None):
         """Return the cross-field-component (Fq) in Cartesian form, or None.
 
         For RF_E geometry=4 (TM mode): Fq is Bθ; returns (Bx, By, Bz).
@@ -683,9 +703,13 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
           - Eθ from RF_B TE → electric → cos phasor
         The caller is responsible for routing to the correct accumulator.
 
-        Returns None if there is no Fq component.
+        Returns None if there is no Fq component.  ``freq_mhz``: the frequency
+        the particle phases run at (the reference's), for the B_theta of a
+        1-D RF map (_paraxial_b_theta).
         """
         if ch.Fq is None:
+            if ch.geometry == 1 and ch_enum.is_electric and not ch_enum.is_static:
+                return self._paraxial_b_theta(ch, xs, ys, z_pos, freq_mhz)
             return None
         g = ch.geometry
         if g not in (4, 5):
@@ -707,6 +731,38 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
                 Fx[i] = -fq_val * (ys[i] / ri)
                 Fy[i] = +fq_val * (xs[i] / ri)
         return Fx, Fy, Fz
+
+    def _paraxial_b_theta(self, ch: FieldChannel, xs: np.ndarray,
+                          ys: np.ndarray, z_pos: float,
+                          freq_mhz: float | None = None):
+        """B_theta of a 1-D RF electric map (geometry 1), from Maxwell.
+
+        curl B = (1/c^2) dE/dt gives, near the axis, B_theta = (r/2c^2) dE_z/dt.
+        With E_z = E(z) cos(phi), phi = w t + const, that is
+        -(w r / 2c^2) E(z) sin(phi): in the sin-phasor convention of a
+        magnetic channel (the caller multiplies by scale and sin(phi))
+        F_theta = -(w r / 2c^2) E(z), i.e. F_x = -F_theta y/r = +k E y and
+        F_y = +F_theta x/r = -k E x with k = w / 2c^2.  Units: E in the map's
+        MV/m, r in mm, B in T: k = w * 1e3 / (2 c^2) T per (mm MV/m).
+
+        For a particle riding the wave (beta -> 1) its force, -q v_z B_theta,
+        cancels the radial electric force -(r/2) dE_z/dz: the transverse RF
+        force of a travelling-wave structure on an electron is only what is
+        left at its ends (Chambers).  The 2-D maps carry B_theta in their
+        files (Fq); a 1-D map did not get it until 2026-12-20 (TraceWin
+        builds it).  At beta = 0.5 it is a quarter of the electric force.
+
+        w is the frequency the phases run at: the caller's reference frequency
+        (``freq_mhz``); a map made with frequency 0 (the GUI's inserted map,
+        FieldMap.from_file's default) runs on the beam's clock, and its own 0
+        would give no B_theta.  The map's own frequency is only the fallback."""
+        f_mhz = float(freq_mhz) if freq_mhz is not None and freq_mhz > 0 else 0.0
+        if f_mhz <= 0.0:
+            f_mhz = float(getattr(self, "frequency", 0.0) or 0.0) or float(
+                getattr(self.field_data, "frequency", 0.0) or 0.0)
+        k = (2.0 * np.pi * f_mhz * 1e6) * 1e3 / (2.0 * (_C_LIGHT * 1e6) ** 2)
+        e_on = float(np.interp(z_pos, ch.z, ch.Fz, left=0.0, right=0.0))
+        return k * e_on * ys, -k * e_on * xs, np.zeros_like(xs)
 
     # ------------------------------------------------------------------ #
     #  track_rk4
@@ -774,6 +830,7 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
                 phasor = float(np.cos(phi_sync_rad))
             dW_ref += charge_num * Fz_ax * scale * phasor * ds_m
 
+        w_start = ref.w_kin            # the step's start, for each particle's own damping
         ref.w_kin += dW_ref
         ref.s += ds
         if wavelength > 0:
@@ -784,7 +841,7 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         if not np.any(alive):
             return
         if self._fm1d_step(beam, alive, z_pos, phi_sync_rad, charge_num,
-                           ds, ds_m, dW_ref, mass_MeV, wavelength):
+                           ds, ds_m, dW_ref, mass_MeV, wavelength, w_start=w_start):
             return
 
         xs = beam.particles[alive, 0]
@@ -825,7 +882,8 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
                 Bz_tot += scale * phasor * Fz_p
 
             # Cross-component: Bθ on RF_E geometry=4, or Eθ on RF_B geometry=5
-            cross = self._sample_cart_cross(ch_enum, ch, xs, ys, z_pos)
+            cross = self._sample_cart_cross(ch_enum, ch, xs, ys, z_pos,
+                                            freq_mhz=ref.frequency)
             if cross is not None:
                 Fx_c, Fy_c, Fz_c = cross
                 # Phasor for cross-component follows its own field type:
@@ -846,7 +904,17 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
 
         # ---- Longitudinal energy kick (relative to reference) ----------
         dW_i = charge_num * Ez_tot * ds_m
+        # Each particle's own momentum (linac_gen.core.momentum): its own beta, gamma in the damping at the step's
+        # START (its energy before the kick: the first-order factor 1/(1 + dW/(b^2 g m)) is then right to the
+        # second order but for eps^2/(2 gamma^2); at the end it overshoots, 0.24 % in x' over a 5 -> 35 MeV
+        # electron structure), in the kick at the step's end, where the reference's are taken here; its own time of
+        # flight for the phase, after the drift.
+        each = momentum.enabled()
+        if each:
+            beta_d, gamma_d = momentum.beta_gamma_at(w_start, mass_MeV, beam.particles[alive, 5])
         beam.particles[alive, 5] += dW_i - dW_ref
+        if each:
+            beta_e, gamma_e = momentum.beta_gamma_at(ref.w_kin, mass_MeV, beam.particles[alive, 5])
 
         # ---- Adiabatic transverse damping ------------------------------
         # ΔW grows p_z, so x' = p_x/p_z shrinks.  Small-signal factor
@@ -854,7 +922,11 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         # Required for geometric emittance to track |p_z| through
         # acceleration — see field_map_3d.track_rk4 for the long-form
         # derivation.
-        if ref.beta > 0 and ref.gamma > 0 and mass_MeV > 0:
+        if each:
+            damp = 1.0 / (1.0 + dW_i / (beta_d * beta_d * gamma_d * mass_MeV))
+            beam.particles[alive, 1] *= damp
+            beam.particles[alive, 3] *= damp
+        elif ref.beta > 0 and ref.gamma > 0 and mass_MeV > 0:
             damp = 1.0 / (1.0 + dW_i / (ref.beta ** 2 * ref.gamma * mass_MeV))
             beam.particles[alive, 1] *= damp
             beam.particles[alive, 3] *= damp
@@ -862,15 +934,15 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         # ---- Longitudinal drift slip (per-particle phase vs ref) -------
         # First-order drift-in-cavity phase slip matching Drift.transfer_matrix:
         #     Δφ += -360·ds/(β³γ³·m·λ) · ΔW
-        if wavelength > 0 and ref.beta > 0 and ref.gamma > 0:
+        if not each and wavelength > 0 and ref.beta > 0 and ref.gamma > 0:
             slip = -360.0 * ds / (ref.beta ** 3 * ref.gamma ** 3
                                   * mass_MeV * wavelength)
             beam.particles[alive, 4] += slip * beam.particles[alive, 5]
 
         # ---- Transverse Lorentz kick -----------------------------------
-        beta = ref.beta
-        gamma = ref.gamma
-        if beta > 0 and gamma > 0:
+        beta = beta_e if each else ref.beta
+        gamma = gamma_e if each else ref.gamma
+        if each or (beta > 0 and gamma > 0):
             # E contribution: Δx' = q·Δs·Ex / (γβ²·mc²)
             factor_E = ds_m / (gamma * beta * beta * mass_MeV)
             # B contribution: Δx' = q·Δs·(y'·Bz − By)·c / (γβ·mc²)
@@ -904,18 +976,26 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         # ---- Drift -----------------------------------------------------
         beam.particles[alive, 0] += beam.particles[alive, 1] * ds_m
         beam.particles[alive, 2] += beam.particles[alive, 3] * ds_m
+        if each and wavelength > 0:
+            xp_f, yp_f = beam.particles[alive, 1], beam.particles[alive, 3]
+            beam.particles[alive, 4] += momentum.phase_slip_deg(
+                ref, beam.particles[alive, 5], ds, (xp_f * xp_f + yp_f * yp_f) * 1e-6)
 
     def _fm1d_step(self, beam, alive, z_pos, phi_sync_rad, charge_num, ds,
-                   ds_m, dW_ref, mass_MeV, wavelength) -> bool:
+                   ds_m, dW_ref, mass_MeV, wavelength, w_start=None) -> bool:
         """The particle part of a track_rk4 slice (the code after this call)
         in the compiled kernel, bit for bit; False when it does not apply: no
         kernel, LINAC_GEN_FIELDMAP1D_KERNEL=0, a channel that is not 1-D
-        on-axis (geometry 1), a particle array that is not C-contiguous
+        on-axis (geometry 1), an RF electric channel (its B_theta,
+        _paraxial_b_theta, is not in the kernel), a particle array that is not C-contiguous
         float64, or a lost-mask that is not one bool per particle.
         Everything numpy computes in the code below with a transcendental, a
         power or an interpolation -- the phasors, r, the on-axis samples, the
         prefactors -- is computed here the same way; the kernel does the rest
         in the same order."""
+        each = momentum.enabled()
+        if each and (w_start is None or not _kernel_has_each_momentum()):
+            return False        # a module built before each particle's own momentum: the numpy step
         if os.environ.get("LINAC_GEN_FIELDMAP1D_KERNEL", "1") == "0":
             return False
         kernel = _fm1d_lookup()
@@ -932,6 +1012,8 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         channels = list(self.field_data.channels.items())
         if not channels or any(ch.geometry != 1 for _, ch in channels):
             return False
+        if any(c.is_electric and not c.is_static for c, _ in channels):
+            return False      # the kernel has no B_theta of an RF electric map (_paraxial_b_theta)
         turn = has_static_b(self.field_data.channels)
         if turn and not _kernel_has_bz_turn():
             return False            # a module built before the exact B_z turn
@@ -956,6 +1038,17 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
             chans.append((float(scale), bool(ch_enum.is_electric), phasor,
                           Fz_on, dFz_dz))
         ref = beam.ref
+        if each:
+            # each particle's own beta, gamma at the step's end (the kernel computes them as
+            # momentum.beta_gamma_at); its own time of flight after the step, here, as the numpy step
+            kernel(P, idx, rs, chans, float(charge_num), float(ds_m), float(dW_ref),
+                   True, 1.0, False, 0.0, True, 0.0, 0.0,
+                   turn=bool(turn), each=True, mass=float(mass_MeV), w_ref=float(ref.w_kin),
+                   c_light=float(_C_LIGHT), w_damp=float(w_start))
+            if wavelength > 0:
+                xp_f, yp_f = P[idx, 1], P[idx, 3]
+                P[idx, 4] += momentum.phase_slip_deg(ref, P[idx, 5], ds, (xp_f * xp_f + yp_f * yp_f) * 1e-6)
+            return True
         do_damp = ref.beta > 0 and ref.gamma > 0 and mass_MeV > 0
         do_slip = wavelength > 0 and ref.beta > 0 and ref.gamma > 0
         beta = ref.beta
@@ -1067,13 +1160,21 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         if not np.any(alive):
             return
 
+        # each particle's own momentum (linac_gen.core.momentum): its time of flight, applied last, comes off
+        # first -- the slopes and energy it used are the current ones
+        each = momentum.enabled()
+        if each and wavelength > 0:
+            xp_f, yp_f = beam.particles[alive, 1], beam.particles[alive, 3]
+            beam.particles[alive, 4] -= momentum.phase_slip_deg(
+                ref1, beam.particles[alive, 5], ds, (xp_f * xp_f + yp_f * yp_f) * 1e-6)
+
         # ---- a. un-drift (angles unchanged since the forward drift) ----
         beam.particles[alive, 0] -= beam.particles[alive, 1] * ds_m
         beam.particles[alive, 2] -= beam.particles[alive, 3] * ds_m
 
         # ---- b. un-slip (forward slip used the post-kick ΔW, which is
         #        the current column — exact) ----------------------------
-        if wavelength > 0 and ref1.beta > 0 and ref1.gamma > 0:
+        if not each and wavelength > 0 and ref1.beta > 0 and ref1.gamma > 0:
             slip = -360.0 * ds / (ref1.beta ** 3 * ref1.gamma ** 3
                                   * mass_MeV * wavelength)
             beam.particles[alive, 4] -= slip * beam.particles[alive, 5]
@@ -1111,7 +1212,8 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
                 Bx_tot += scale * phasor * Fx_p
                 By_tot += scale * phasor * Fy_p
                 Bz_tot += scale * phasor * Fz_p
-            cross = self._sample_cart_cross(ch_enum, ch, xs, ys, z_pos)
+            cross = self._sample_cart_cross(ch_enum, ch, xs, ys, z_pos,
+                                            freq_mhz=ref0.frequency)
             if cross is not None:
                 Fx_c, Fy_c, Fz_c = cross
                 if ch_enum.is_electric:
@@ -1131,8 +1233,14 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         # Forward: damp (post-advance β₁γ₁), then kick reading POST-damp
         # angles:  x'₊ = x'_d + Cx + a·y'_d ;  y'₊ = y'_d + Cy − a·x'_d.
         # Solve the 2×2, then divide out damp.
-        beta1, gamma1 = ref1.beta, ref1.gamma
-        if beta1 > 0 and gamma1 > 0:
+        if each:
+            beta1, gamma1 = momentum.beta_gamma_at(ref1.w_kin, mass_MeV, beam.particles[alive, 5])
+            # the damping took each particle's own beta, gamma at the step's start (its offset before the kick)
+            beta0d, gamma0d = momentum.beta_gamma_at(ref0.w_kin, mass_MeV,
+                                                     beam.particles[alive, 5] - (dW_i - dW_ref))
+        else:
+            beta1, gamma1 = ref1.beta, ref1.gamma
+        if each or (beta1 > 0 and gamma1 > 0):
             factor_E = ds_m / (gamma1 * beta1 * beta1 * mass_MeV)
             factor_B = ds_m * _C_LIGHT / (gamma1 * beta1 * mass_MeV)
             if has_static_b(self.field_data.channels):
@@ -1156,7 +1264,11 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         else:
             xp_d = beam.particles[alive, 1]
             yp_d = beam.particles[alive, 3]
-        if beta1 > 0 and gamma1 > 0 and mass_MeV > 0:
+        if each:
+            damp = 1.0 / (1.0 + dW_i / (beta0d * beta0d * gamma0d * mass_MeV))
+            xp_d = xp_d / damp
+            yp_d = yp_d / damp
+        elif beta1 > 0 and gamma1 > 0 and mass_MeV > 0:
             damp = 1.0 / (1.0 + dW_i / (beta1 ** 2 * gamma1 * mass_MeV))
             xp_d = xp_d / damp
             yp_d = yp_d / damp

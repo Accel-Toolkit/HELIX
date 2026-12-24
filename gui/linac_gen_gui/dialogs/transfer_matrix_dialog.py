@@ -18,14 +18,14 @@ from PyQt6.QtWidgets import (
     QGroupBox, QTextEdit, QMessageBox,
 )
 
-from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
+from linac_gen.core.particle import PROTON, SPECIES_BY_NAME
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.tracking.matrix_tracking import (
     compute_transfer_matrix, compute_twiss, reference_at,
 )
 from linac_gen.tracking.longitudinal_coords import matrix_to_tracewin
 
-SPECIES_MAP = {"proton": PROTON, "deuteron": DEUTERON, "H-": H_MINUS}
+SPECIES_MAP = SPECIES_BY_NAME
 
 COORD_LABELS_OURS = ["x (mm)", "x' (mrad)", "y (mm)", "y' (mrad)",
                      "phi (deg)", "W (MeV)"]

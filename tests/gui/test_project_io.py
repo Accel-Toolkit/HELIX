@@ -488,3 +488,46 @@ def test_a_save_keeps_the_migration_commands_undo_record(win, tmp_path):
             s.setValue(app_mod._SETTINGS_LAST_PROJECT, old)
         else:
             s.remove(app_mod._SETTINGS_LAST_PROJECT)
+
+
+def test_per_particle_momentum_round_trips_applies_and_marks_dirty(win):
+    """The multiparticle push (linac_gen.core.momentum): saved and loaded with the project, hand-edited strings with
+    the CLI coercion, a project without the key gets the default (the setting HELIX started with), never the
+    previous project's, a toggle is an unsaved change and takes effect at once (the environment spawned workers read
+    included), and the box is locked while a run is going."""
+    import os
+    from linac_gen.core import momentum
+    ct = win.convergence_tab
+    old_flag, old_env, old_default = momentum._enabled, os.environ.get(momentum.ENV_VAR), momentum._DEFAULT
+    try:
+        ct._per_particle_momentum.setChecked(True)
+        assert momentum.enabled() is True
+        win._apply_project_dict({"__kind__": "linac_gen_project",
+                                 "convergence": {"per_particle_momentum": False}}, silent=True)
+        assert ct._per_particle_momentum.isChecked() is False
+        assert momentum.enabled() is False and os.environ[momentum.ENV_VAR] == "0"
+        assert win._collect_project_dict([], None)["convergence"]["per_particle_momentum"] is False
+        win._apply_project_dict({"__kind__": "linac_gen_project",
+                                 "convergence": {"per_particle_momentum": "on"}}, silent=True)
+        assert ct._per_particle_momentum.isChecked() is True and momentum.enabled() is True
+        for default in (True, False):
+            win._apply_project_dict({"__kind__": "linac_gen_project",
+                                     "convergence": {"per_particle_momentum": not default}}, silent=True)
+            momentum._DEFAULT = default
+            win._apply_project_dict({"__kind__": "linac_gen_project",
+                                     "convergence": {"step1_per_m": 100.0}}, silent=True)
+            assert ct._per_particle_momentum.isChecked() is default and momentum.enabled() is default
+        win.state.mark_project_clean()
+        ct._per_particle_momentum.setChecked(True)
+        assert win.state.project_dirty and momentum.enabled() is True
+        win.state.set_running(True)
+        assert not ct._per_particle_momentum.isEnabled()
+        win.state.set_running(False)
+        assert ct._per_particle_momentum.isEnabled()
+    finally:
+        momentum._enabled = old_flag
+        momentum._DEFAULT = old_default
+        if old_env is None:
+            os.environ.pop(momentum.ENV_VAR, None)
+        else:
+            os.environ[momentum.ENV_VAR] = old_env

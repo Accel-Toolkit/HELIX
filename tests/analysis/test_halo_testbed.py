@@ -23,8 +23,11 @@ CFG = dict(n=2000, grid=24, step1=50, step2=20, seed=0)   # + mismatch below
 
 @pytest.fixture(scope="module")
 def testbed_run():
+    # pinned with the one-matrix push (linac_gen.core.momentum), as the regen script makes it
+    from linac_gen.core import momentum
     from scripts.halo_testbed import run_testbed
-    return run_testbed(mismatch=1.4, **CFG)
+    with momentum.setting(False):
+        return run_testbed(mismatch=1.4, **CFG)
 
 
 def test_baseline_pinned(testbed_run):

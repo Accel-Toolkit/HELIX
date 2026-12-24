@@ -8,6 +8,11 @@ spec including the 5-digit `geom` encoding, every channel
 (static/RF × electric/magnetic), file-naming convention, and the
 `FIELD_MAP_PATH` directive.
 
+!!! note "Multiparticle push"
+    In multiparticle runs each particle's damping and transverse kick use its own β, γ, and its phase its own time of flight. See [Tracking modes → Each particle's own momentum](../02_concepts/03_tracking_modes.md#each-particles-own-momentum);
+    `--one-matrix` (CLI), `per_particle_momentum: false` (project) or the Convergence tab restores the reference's
+    matrix for every particle.
+
 ## TL;DR (TraceWin users)
 
 ```
@@ -180,6 +185,17 @@ finer).
 The reference particle's W and φ_s are updated at every substep,
 so the FieldMap correctly accelerates the design beam.
 
+**Off-axis fields of a 1-D map.**  A map tabulated on the axis only
+(geometry 1) gives the near-axis fields from Maxwell's equations: the
+radial electric field E_r = −(r/2)·∂E_z/∂z and, for an RF electric map,
+the magnetic field B_θ = (r/2c²)·∂E_z/∂t, at the frequency the particle
+phases run at (the reference's; a map read with frequency 0 runs on the
+beam's clock and takes that).  B_θ was missing before 2026-12-20.  For a
+particle riding a travelling wave (β → 1) the two radial forces cancel
+to 1/γ², so without B_θ a travelling-wave structure over-focused
+electrons (in a 3 GHz electron structure the envelope grew from 0.9 to
+143 mm); at β = 0.5 B_θ's push is a quarter of the electric one.
+
 **The B_z turn of static magnetic maps.**  In a map with a static
 magnetic channel (a solenoid map), the Lorentz kick turns (x′, y′)
 through the slice's B_z angle θ = q·Δs·c·B_z/(γβmc²) as an exact
@@ -194,8 +210,9 @@ explicit kick, bit for bit.
 
 #### Compiled step for 1-D maps
 
-When every channel of the map is 1-D on axis (geometry 1, as in
-solenoid maps), the particle part of each slice -- the paraxial fields,
+When every channel of the map is 1-D on axis (geometry 1) and none is
+an RF electric channel (solenoid maps, static electric and RF magnetic
+maps), the particle part of each slice -- the paraxial fields,
 the energy kick, the adiabatic damping, the phase slip, the Lorentz kick
 and the drift -- runs in one compiled pass over the particles
 (`fm1d_step` in `linac_gen._fieldmap_kernels`) on the
@@ -208,7 +225,9 @@ and the on-axis field samples still computed by numpy
 a NaN keeps NaN, but its sign bit may differ on some platforms, and for
 non-finite values (NaN, ±inf) numpy's floating-point warnings are not
 raised, nor errors under `numpy.errstate(all="raise")`.  Maps with a 2-D
-or quadrupole-gradient channel keep the numpy code.
+or quadrupole-gradient channel keep the numpy code, and so do 1-D maps
+with an RF electric channel: the kernel has no B_θ yet (above), and such
+a map takes about 9× longer per slice at 50,000 particles.
 
 Time per slice of a 1-D solenoid map on a 14-core Mac (2026-10-12; the
 kernel takes about √(n / 1 500) of the threads, so the envelope's twelve

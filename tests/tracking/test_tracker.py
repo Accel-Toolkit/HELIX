@@ -240,14 +240,18 @@ def test_drift_single_push_gate_matrix():
 
 def test_drift_track_full_form_matches_masked_form():
     """With no lost particle Drift.track uses the copy-free product; it is the
-    same BLAS call as the masked form, so the coordinates are bit-identical."""
+    same BLAS call as the masked form, so the coordinates are bit-identical.
+    (The one-matrix push: with each particle's own momentum a drift is pushed
+    term by term, without a matrix -- linac_gen.core.momentum.push_drift.)"""
+    from linac_gen.core import momentum
     ref = ReferenceParticle(species=PROTON, w_kin=3.0, frequency=352.21)
     d = Drift("D", length=123.4)
     rng = np.random.default_rng(3)
     P0 = rng.normal(size=(500, 6))
     beam = Beam(ref=ref, n_particles=500, current=0.0)
     beam.particles[:] = P0
-    d.track(beam)
+    with momentum.setting(False):
+        d.track(beam)
     ref2 = ReferenceParticle(species=PROTON, w_kin=3.0, frequency=352.21)
     M = d.transfer_matrix(ref2, ds=123.4)
     alive = np.ones(500, dtype=bool)

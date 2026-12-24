@@ -220,7 +220,8 @@ class BeamTab(QWidget):
         g = QGroupBox("Particle · Energy · RF · Current")
         g.setStyleSheet(_group_qss())
         f = QFormLayout(g)
-        self._species = QComboBox(); self._species.addItems(["proton", "deuteron", "H-"])
+        from linac_gen.core.particle import SPECIES_NAMES
+        self._species = QComboBox(); self._species.addItems(list(SPECIES_NAMES))
         self._energy  = self._spin(0.001, 10_000, 0.001, 7, " MeV", precise=True)
         self._freq    = self._spin(1, 5000, 0.001, 3, " MHz", precise=True)
         self._current = self._spin(0, 1000, 0.01, 3, " mA", precise=True)
@@ -428,8 +429,8 @@ class BeamTab(QWidget):
 
     def _recompute_derived(self) -> None:
         try:
-            from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
-            sp = {"proton": PROTON, "deuteron": DEUTERON, "H-": H_MINUS}[self._species.currentText()]
+            from linac_gen.core.particle import SPECIES_BY_NAME
+            sp = SPECIES_BY_NAME[self._species.currentText()]
             w = self._energy.value()
             gamma = 1.0 + w / sp.mass
             beta = math.sqrt(max(1 - 1 / (gamma * gamma), 0.0))
@@ -603,9 +604,8 @@ class BeamTab(QWidget):
         # ~1875 MeV) switch over so the run uses the right relativistic
         # parameters.
         mass = float(header.get("mass_MeV", 0.0))
-        from linac_gen.core.particle import PROTON, DEUTERON, H_MINUS
-        sp_mass = {"proton": PROTON.mass, "H-": H_MINUS.mass,
-                   "deuteron": DEUTERON.mass}
+        from linac_gen.core.particle import SPECIES_BY_NAME
+        sp_mass = {name: p.mass for name, p in SPECIES_BY_NAME.items()}
         cur = self._species.currentText()
         # If the current species' mass is more than ~5 MeV off the file,
         # pick the closest known species by mass.

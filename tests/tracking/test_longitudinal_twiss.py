@@ -89,7 +89,10 @@ def test_sign_convention_pinned_against_raw_moments():
 
 
 def test_mp_recorder_matches_envelope_at_zero_current():
-    """MP recorder z-Twiss agrees with the envelope at I=0 (parity)."""
+    """MP recorder z-Twiss agrees with the envelope at I=0 (parity), with the one-matrix push: the envelope is
+    linear.  (With each particle's own time of flight the 10 % energy spread of this beam bends the phase-energy
+    ellipse over 700 mm of drift: alpha_z 9.1 instead of 184 -- physics the linear envelope does not hold.)"""
+    from linac_gen.core import momentum
     from linac_gen.distributions.factory import create_beam
     from linac_gen.tracking.tracker import Tracker
 
@@ -104,7 +107,8 @@ def test_mp_recorder_matches_envelope_at_zero_current():
                      emit_z=0.30, alpha_z=0.7, beta_z=5.0)
     beam = create_beam(cfg, seed=11)
     lat2 = _lattice()
-    rec = Tracker(lat2, beam).run()
+    with momentum.setting(False):
+        rec = Tracker(lat2, beam).run()
     assert rec.alpha_z, "MP recorder must carry alpha_z"
     # entrance parity (exact seed) and exit parity (transport)
     assert rec.alpha_z[0] == pytest.approx(0.7, abs=0.03)

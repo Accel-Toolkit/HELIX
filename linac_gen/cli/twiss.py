@@ -59,7 +59,7 @@ def add_arguments(p) -> None:
                         "--current; overrides the input's beam")
     p.add_argument("--energy", type=float, help="kinetic energy (MeV)")
     p.add_argument("--freq", type=float, help="beam frequency (MHz)")
-    p.add_argument("--species", help="proton / deuteron / H-")
+    p.add_argument("--species", help="proton / deuteron / H- / electron")
     p.add_argument("-q", "--quiet", action="store_true",
                    help="print only the four Twiss numbers "
                         "(alpha_x beta_x alpha_y beta_y)")

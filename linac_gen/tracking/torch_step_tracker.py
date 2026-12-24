@@ -15,7 +15,11 @@ scalar formed from the tracked beam is differentiable with respect to
 tunable element parameters.
 
 Scope: the five linear element types (drift / quad / solenoid / dipole /
-edge), exactly as :mod:`linac_gen.tracking.torch_tracking`. The
+edge), exactly as :mod:`linac_gen.tracking.torch_tracking`.  Their matrices
+are the reference particle's, whatever ``linac_gen.core.momentum`` says: the
+multiparticle Tracker pushes each particle with its own momentum by default,
+this tracker stays linear by design (its gradients are those of the linear
+optics). The
 end-to-end-with-SC path is correct for linear lattices (e.g. the PIP-II BTL
 transfer line); accelerating elements (RF gaps, field maps) are out of
 scope and, with ``on_nonlinear="error"``, raise.
