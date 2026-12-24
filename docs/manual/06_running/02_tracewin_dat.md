@@ -406,13 +406,14 @@ charge=…` since MAD-X has no named particle for them):
 | `RFGap` | `RFCAVITY, l=0` (`volt = sign(q)·V·TTF`, or `+V·TTF` for a gap that takes \|q\|, as a TraceWin card's does — MAD-X does not multiply the RF kick by the charge and has no transit-time factor, so the sign carries the species and a TTF ≠ 1 is folded into `volt` with a warning; `lag = (φs + 90°)/360°`, the inverse of the import rule; `freq` in MHz) |
 | `Steerer` (magnetic) | `KICKER` (`hkick`/`vkick` from ∫B·dl and the signed Bρ; electric steerers are not representable) |
 | `Multipole` | `MULTIPOLE, knl={…}, ksl={…}, tilt` (same sense, see the import row).  A dipole component `knl[0]` / `ksl[0]` is a kick about a straight reference in HELIX but a thin bend in MAD-X (see the import row): the export warns, and reading the file back gives the same kick |
-| `Aperture` | `RCOLLIMATOR` / `ECOLLIMATOR` with both `xsize`/`ysize` (MAD-X `TRACK` losses) and `apertype`/`aperture` (its `APERTURE` module); the rectangular family (types 0, 3, 4, 5) is rectangular, type 1 circular; pepperpot and ring are not representable |
+| `Aperture` | `RCOLLIMATOR` / `ECOLLIMATOR` with both `xsize`/`ysize` (MAD-X `TRACK` losses) and `apertype`/`aperture` (its `APERTURE` module); types 0 and 3 are rectangular, type 1 circular; a finger (types 4, 5: a one-sided plate), a pepperpot and a ring are not representable |
 | `Marker` / BPM marker | `MARKER` / `MONITOR` |
 | `FREQ`, `SET_*`, `ADJUST_*`, `DIAG_*`, `LATTICE`, `SPACE_CHARGE_COMP`, … | a `! HELIX: …` comment at the element's position — nothing vanishes silently |
 
 **Not representable in MAD-X** — field maps (`FIELD_MAP`,
 `SUPERPOSE_MAP`), `NCELLS`, RFQ cells, foils, explicit-matrix
-elements, thin lenses and electric steerers.  By default each becomes a
+elements, thin lenses, electric steerers and finger apertures
+(`APERTURE` types 4 and 5).  By default each becomes a
 `MARKER` plus a body `DRIFT` of the element's length (the geometry
 survives) and a warning naming it; `write_madx(…,
 on_unsupported="error")` / `export --strict` refuses the export

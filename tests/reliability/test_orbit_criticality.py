@@ -126,6 +126,26 @@ def test_the_apertures_are_the_ones_the_tracker_scrapes():
                                    3: (12.0, 12.0)}
 
 
+def test_a_finger_card_has_no_half_aperture():
+    """A finger (types 4 and 5) is a one-sided plate, dx its centre and dy its width.  It
+    scrapes in tracking but has no half-aperture: the figure reads the ordinary apertures
+    beside it (here 3 sigma_y = 6 mm over the 10 mm of A0)."""
+    from types import SimpleNamespace
+
+    from linac_gen.analysis.aperture_edge import edge_over_aperture, half_apertures
+    from linac_gen.elements.aperture import Aperture
+    from linac_gen.elements.drift import Drift
+    lat = SimpleNamespace(elements=[Drift("D1", length=100.0, aperture=20.0),
+                                    Aperture("FV", dx=2.0, dy=1.0, aperture_type=5),
+                                    Aperture("FH", dx=2.0, dy=1.0, aperture_type=4),
+                                    Aperture("A0", dx=15.0, dy=10.0, aperture_type=0)])
+    ap = half_apertures(lat)
+    assert ap == {0: (20.0, 20.0), 3: (15.0, 10.0)}
+    worst, where, by = edge_over_aperture(np.zeros((5, 6)), np.full(5, 1.0), np.full(5, 2.0),
+                                          [1, 2, 3, 4], {0: "D1", 1: "FV", 2: "FH", 3: "A0"}, ap)
+    assert where == "A0" and worst == pytest.approx(0.6) and by == {"A0": pytest.approx(0.6)}
+
+
 @pytest.mark.parametrize("by, critical", [({"A": 1.24, "B": 1.10}, True), ({"A": 1.20, "B": 0.90}, False),
                                           ({"A": 1.30, "B": 0.30}, True)],
                          ids=["outside elsewhere", "inside elsewhere", "worse at the scraper"])

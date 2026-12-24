@@ -456,7 +456,7 @@ def test_collimators_carry_madx_aperture_model_and_rect_family(tmp_path):
     lat.add(Drift(name="d", length=100.0))
     lat.add(Aperture(name="r", dx=12.0, dy=8.0, aperture_type=0))
     lat.add(Aperture(name="c", dx=15.0, dy=15.0, aperture_type=1))
-    lat.add(Aperture(name="f", dx=10.0, dy=9.0, aperture_type=Aperture.FINGER_H))
+    lat.add(Aperture(name="f", dx=10.0, dy=9.0, aperture_type=Aperture.FRACTION))
     out = tmp_path / "ap.madx"
     warnings = write_madx(lat, out, _ref())
     txt = out.read_text(encoding="utf-8")
@@ -465,6 +465,25 @@ def test_collimators_carry_madx_aperture_model_and_rect_family(tmp_path):
     assert "f: RCOLLIMATOR, xsize=0.01, ysize=0.009" in txt
     assert any("'f'" in w and "rectangular cut" in w for w in warnings)
     assert _cpymad_loads(out)
+
+
+@pytest.mark.parametrize("ftype", [Aperture.FINGER_H, Aperture.FINGER_V])
+def test_a_finger_aperture_is_not_exported_as_a_collimator(tmp_path, ftype):
+    """A finger is a one-sided plate (dx its centre, dy its width): a MARKER with a warning,
+    or a refusal when unsupported elements are errors.  Never a rectangle."""
+    lat = Lattice()
+    lat.add(Drift(name="d", length=100.0))
+    lat.add(Aperture(name="fing", dx=10.0, dy=9.0, aperture_type=ftype))
+    lat.add(Drift(name="d2", length=100.0))
+    out = tmp_path / "finger.madx"
+    warnings = write_madx(lat, out, _ref())
+    txt = out.read_text(encoding="utf-8")
+    assert "fing: MARKER;" in txt and "  fing, at=0.1;" in txt       # the card's own name, once
+    assert "fing_1" not in txt and "COLLIMATOR" not in txt
+    assert any("'fing'" in w and "finger aperture" in w and "MARKER" in w for w in warnings)
+    assert _cpymad_loads(out)
+    with pytest.raises(ValueError, match="MAD-X export refused.*finger aperture"):
+        write_madx(lat, tmp_path / "strict.madx", _ref(), on_unsupported="error")
 
 
 def _bend_parts(angle_deg=8.0, rho=1500.0, beta=2.0, hv=0, **edge_kw):

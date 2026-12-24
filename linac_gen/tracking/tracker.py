@@ -797,7 +797,8 @@ class Tracker:
         # Alignment offsets only apply to elements that support misalignment
         # (quads, solenoids, RF cavities).  Passive elements like Aperture
         # reuse the attribute names ``dx`` / ``dy`` for their own geometry
-        # (half-widths / radii) — we must NOT treat those as beam shifts.
+        # (half-widths / radii; a finger's centre and width) — we must NOT
+        # treat those as beam shifts.
         # Multipole handles its OWN dx/dy/tilt inside apply_kick (the
         # manual's contract: kick evaluated at (x−dx, y−dy) in the tilted
         # frame) — wrapping it here DOUBLE-applied both offset and tilt

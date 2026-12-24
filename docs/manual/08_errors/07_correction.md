@@ -40,6 +40,15 @@ the historical flatten-to-zero, bit-identical):
   (Lattice tab → *BPM targets…*) overrides the card values.
 * ``targets={"BPM_1": (0.5, -0.3), ...}`` — explicit set-points (mm).
 
+!!! warning "A line with a designed orbit needs targets"
+    Without `targets` every monitor is steered to zero.  Where the
+    design orbit is not zero (set steerers that carry the beam past a
+    scraper or a finger aperture, a chicane) that flattens the designed
+    orbit, and the beam can end on the scraper it was meant to pass.
+    Read the monitors once on the design lattice and give those readings
+    as `targets`, or put them on the deck's `DIAG_POSITION` cards and
+    use `targets="deck"`.
+
 Readings are **always computed by MP tracking** — targets only shift
 the set-point the solve drives the reading onto.  For decks whose
 ``ADJUST N v`` cards bind *steerers*, use the dedicated driver:
@@ -426,6 +435,51 @@ declare "converged" (rms ~1e-12) on a beam it had itself scraped to
   one that loses a real beam — verify with an MP run.  See
   [known limitations](../12_validation/03_known_limitations.md).
 
+## Monitor noise
+
+`bpm_noise` (mm, 1σ) models the monitors' resolution.  Every reading
+the correction acts on gets a draw of its own in each pass, per plane:
+the SVD method reads each monitor once; the one-to-one method reads a
+monitor once for every steerer paired with it, and does not read a
+monitor whose beam is dead.  The orbit whose rms the history reports
+gets its own draws too.  The response of a monitor to a steerer is the
+difference of two noise-free tracked orbits, in both methods: the noise
+is on the right-hand side of the solve only.
+
+The noise has a random stream of its own, selected by `noise_seed`
+(`apply_correction`, `run_correction_from_lattice`,
+`apply_diagnostic_matching`; an error study and a reliability campaign
+pass each seed's number):
+
+* an integer `s` selects the tagged stream
+  `stream_entropy(s, _BPM_NOISE_STREAM)` of
+  `linac_gen.errors.error_model`, which shares no numbers with the
+  element-error, beam-error or particle streams of a study;
+* a tuple is numpy entropy as given, and `None` draws fresh entropy;
+* in an `ErrorStudy` with its own `rng_stream` the noise is keyed by
+  that stream too.
+
+!!! note "Changed in 1.25.2"
+    **The response matrix.**  The SVD method used to add the noise to
+    the baseline orbit before it formed the responses.  Every row of
+    the response matrix was then shifted by −noise / probe kick:
+    0.05 mm of noise against the 0.01 mrad probe is 5 mm/mrad.  SVD
+    results computed with `bpm_noise > 0` by earlier versions are
+    affected.
+
+    **The stream.**  An integer `noise_seed` used to be numpy's
+    entropy as it is.  An error study draws the element errors of seed
+    `s` from `(s, 0)`, which numpy does not tell apart from `s`: the
+    noise of seed `s` repeated the numbers of that seed's first
+    element-error draws.  Every corrected result with
+    `bpm_noise > 0` therefore changes for the same seed, in both
+    methods; the element and beam errors of a seed do not.  A study
+    with monitor noise should not be resumed across the two versions.
+    `noise_seed=(s,)` still gives the noise sequence an integer `s`
+    gave before.
+
+    With `bpm_noise = 0` nothing changes.
+
 ## Worked example
 
 See `examples/correction_demo/` in the repository
@@ -450,6 +504,7 @@ linac_gen.errors.correction.run_correction_from_lattice(
     tol_mm=0.05,
     bpm_noise=0.0,               # mm — Gaussian noise added to readings
     rcond=None,                  # SVD truncation (None → 1e-10 default)
+    noise_seed=0,                # int → the correction's own noise stream
     history=False,
 ) -> dict   # {"kicks", "history", "method", "n_pairs",
             #  "status", "converged", "beam_lost_at"}
@@ -468,6 +523,7 @@ linac_gen.errors.correction.apply_correction(
     vmax=None,                   # float | dict[name, float] | None
     steerers=None,               # iterable of elements (override pattern)
     bpms=None,
+    noise_seed=0,                # int → the correction's own noise stream
     history=False,
 ) -> dict | tuple[dict, list]
 ```

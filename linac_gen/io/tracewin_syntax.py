@@ -116,8 +116,8 @@ SCHEMA: dict[str, Optional[list[Field]]] = {
         Field("hv",            int,   default=0),
     ],
     "APERTURE": [
-        Field("dx",           float, required=True),  # mm half-width or radius
-        Field("dy",           float, default=0.0),    # mm half-width (or separator for pepperpot)
+        Field("dx",           float, required=True),  # mm half-width or radius; a finger's centre
+        Field("dy",           float, default=0.0),    # mm half-width (pepperpot: separator; finger: full width)
         Field("ap_type",      int,   default=0),      # 0 rect, 1 circle, 2 pepperpot, 3 fraction, 4/5 finger, 6 ring
     ],
     "STEERER": [   # aka THIN_STEERING

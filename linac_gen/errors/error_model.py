@@ -53,6 +53,7 @@ class ErrorDef:
 _CIRCUIT_MODES = ("independent", "about_mean", "common")
 _STREAM_TAG = 0x5EEDE770            # see ErrorStudy(rng_stream=...)
 _PHASE_ERROR_STREAM = 0x5BE7         # stream_entropy key of SET_BEAM_PHASE_ERROR's draws
+_BPM_NOISE_STREAM = 0xB9015E         # stream_entropy key of an orbit correction's monitor noise
 
 
 def stream_entropy(seed: int, *key: int) -> tuple:
@@ -917,7 +918,13 @@ class ErrorStudy:
                             should_stop=should_stop,
                             # Per-seed BPM-noise stream — a fixed default_rng(0)
                             # made noise 100 % correlated across the ensemble.
-                            noise_seed=_seed,
+                            # An integer selects the correction's own tagged
+                            # stream (never the element stream ``(seed, 0)``,
+                            # which numpy does not tell apart from ``seed``);
+                            # a study with its own stream key keys the noise
+                            # with it too.
+                            noise_seed=(_seed if self._rng_key == (0,) else stream_entropy(
+                                _seed, _BPM_NOISE_STREAM, *self._rng_key)),
                             # The envelope reading backend needs the config,
                             # not particles — the per-seed beam_cfg already
                             # carries this sample's beam errors.

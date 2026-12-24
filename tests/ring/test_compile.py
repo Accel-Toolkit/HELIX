@@ -224,6 +224,25 @@ def test_a_foil_is_a_marker_where_the_foil_acts():
     assert rl.length == pytest.approx(1.0)
 
 
+def test_a_finger_aperture_is_a_marker_in_ring_mode_and_is_reported():
+    """A finger card (types 4, 5: a one-sided plate, dx its centre, dy its width) is not a
+    rectangle.  Ring mode has no node for it: a marker, named in the compile notes, and no
+    particle is cut there."""
+    pytest.importorskip("numba")
+    from linac_gen.elements.aperture import Aperture
+    fingers = [Aperture(name="fv", dx=2.0, dy=1.0, aperture_type=Aperture.FINGER_V),
+               Aperture(name="fh", dx=2.0, dy=1.0, aperture_type=Aperture.FINGER_H)]
+    rl = compile_ring(_lat(Drift("d", 1000.0), *fingers), _ref())
+    assert [int(k) for k in rl.kinds] == [N.N_DRIFT, N.N_MARKER, N.N_MARKER]
+    assert any("finger aperture, type 4" in w and "finger aperture, type 5" in w for w in rl.warnings)
+    # 2 mm lies on the horizontal plate and 12 mm outside the old 2 x 1 mm rectangle: both
+    # stay alive (1 alive, 0 lost)
+    assert list(_track_once(rl, _two_particles(2.0, 12.0))) == [1, 1]
+    rect = compile_ring(_lat(Drift("d", 1000.0), Aperture(name="r", dx=2.0, dy=1.0, aperture_type=3)), _ref())
+    assert [int(k) for k in rect.kinds] == [N.N_DRIFT, N.N_APERTURE]      # type 3 stays a rectangle
+    assert list(_track_once(rect, _two_particles(1.0, 12.0))) == [1, 0]
+
+
 def test_passive_cards_are_skipped_with_a_note():
     rl = compile_ring(_lat(Drift("d", 1000.0), SetBeamEnergy(name="e", energy_MeV=900.0),
                            SpaceChargeComp(name="scc", factor=0.5)), _ref())

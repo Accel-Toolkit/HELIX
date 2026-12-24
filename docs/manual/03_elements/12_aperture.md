@@ -1,7 +1,8 @@
 # Aperture
 
-A thin loss-collection element: any particle outside the aperture is
-marked dead and removed from further tracking.  Used to model
+A thin loss-collection element: any particle outside the aperture
+(or, for a finger, on its plate) is marked dead and removed from
+further tracking.  Used to model
 collimators, beam-pipe restrictions, beam dumps, and to count
 losses for radiation protection / activation studies.
 
@@ -10,7 +11,7 @@ losses for radiation protection / activation studies.
 | | TraceWin | HELIX |
 |---|---|---|
 | Keyword | `APERTURE dx dy n` | `Aperture(name, dx, dy, aperture_type)` |
-| `dx`, `dy` | half-aperture in x, y (mm) | same |
+| `dx`, `dy` | half-aperture in x, y (mm); for a finger (`n` = 4, 5) the plate's centre and full width | same |
 | `n` | 0 = rectangular, 1 = circular, 2-6 = variants | same |
 
 Aperture types (TraceWin `n` flag):
@@ -21,12 +22,57 @@ Aperture types (TraceWin `n` flag):
 | 1 | **circular**: `x² + y² ≤ dx²` — `dy` is ignored | enforced |
 | 2 | pepperpot | **warn + pass-through** (not simulated) |
 | 3 | rectangular + beam-fraction adjustment | treated as rectangular |
-| 4, 5 | horizontal / vertical finger | treated as rectangular |
+| 4 | horizontal finger: a plate from `dx − dy/2` to `dx + dy/2` in x | lost if `dx − dy/2 ≤ x ≤ dx + dy/2`; y is not tested |
+| 5 | vertical finger: a plate from `dx − dy/2` to `dx + dy/2` in y | lost if `dx − dy/2 ≤ y ≤ dx + dy/2`; x is not tested |
 | 6 | ring (annular) | **warn + pass-through** (not simulated) |
 
 There is no elliptical shape — TraceWin's APERTURE card has none,
 and the legacy `ELLIPTICAL` constant was removed (type 1 is a
 circle of radius `dx`).
+
+### Finger apertures (types 4 and 5)
+
+A finger is a plate that enters the pipe from one side.  `dx` is the
+position of the plate's centre and `dy` its full width, both in the
+finger's own coordinate: x for type 4, y for type 5.  A particle whose
+coordinate lies on the plate is lost; the other coordinate is not
+tested.  `APERTURE 7.5 3 5` removes every particle with
+6 mm ≤ y ≤ 9 mm, at any x, and nothing at negative y.
+
+* Both edges belong to the plate (`≤` on both sides).
+* In the GUI the element inspector labels the two numbers of a finger
+  *Centre (dx)* and *Full width (dy)*.
+* A zero width removes only a particle exactly on its line; a negative
+  width removes nothing.
+* This is the rule TraceWin 2.28 applies.  It was checked there with
+  test particles on single-card decks: both types with a positive and
+  a negative centre and an edge on the axis, and the vertical finger
+  also with a plate that contains the axis, a zero width and a
+  negative width.  Up to version 1.25.1 HELIX treated a finger as the
+  rectangle `|x| ≤ dx`, `|y| ≤ dy`, which cuts a different set of
+  particles.
+
+Where a finger is **not** simulated:
+
+* envelope tracking (no aperture card is: see below), the
+  differentiable tracker and backward tracking;
+* ring mode: the card becomes a marker, and the compile notes say how
+  many finger cards were skipped;
+* the MAD-X export: no MAD-X collimator has this shape, so the card is
+  written as a `MARKER` with a warning (`export --strict` refuses);
+* the edge-over-aperture figure of the reliability and failure
+  studies: a finger has no half-aperture and is left out.  In an
+  envelope-mode study nothing else reads apertures, so such a study
+  does not see a finger: check the line with a multiparticle run.
+
+Two things to know when comparing with TraceWin.  A horizontal finger
+is one-sided in x, so it depends on the sign of the horizontal orbit:
+HELIX and the TraceWin manual write the magnetic x′ kick of a
+[steerer](14_steerer.md) with opposite signs.  And an error study
+whose alignment errors (`dx`, `dy`) match every element also adds its
+draws to an aperture card's own `dx` and `dy`; for a finger that moves
+the plate or changes its width.  Restrict the pattern or the element
+kinds if that is not wanted.
 
 ## Tutorial
 
@@ -93,8 +139,8 @@ See [Aperture profile](../09_diagnostics/04_aperture.md) for details.
 ```{.python .skip}
 linac_gen.elements.aperture.Aperture(
     name: str,
-    dx: float = 0.0,              # half-aperture x (mm); radius for type 1
-    dy: float = 0.0,              # half-aperture y (mm); ≤0 → defaults to dx
+    dx: float = 0.0,              # half-aperture x (mm); radius for type 1; a finger's centre
+    dy: float = 0.0,              # half-aperture y (mm); ≤0 → defaults to dx; a finger's full width, kept as given
     aperture_type: int = 0,       # TraceWin n flag: 0=rect, 1=circular, 2-6=variants
     a: float | None = None,       # legacy alias for dx
     b: float | None = None,       # legacy alias for dy
@@ -104,8 +150,8 @@ linac_gen.elements.aperture.Aperture(
 | Parameter | Default | Units | Notes |
 |---|---|---|---|
 | `name` | (required) | — | identifier |
-| `dx` | 0.0 | mm | half-aperture in x (radius for type 1) |
-| `dy` | 0.0 | mm | half-aperture in y; when ≤ 0, defaults to `dx`; ignored by type 1 |
+| `dx` | 0.0 | mm | half-aperture in x (radius for type 1; centre of the plate for types 4 and 5) |
+| `dy` | 0.0 | mm | half-aperture in y; when ≤ 0, defaults to `dx`; ignored by type 1.  For types 4 and 5: the plate's full width, kept as given (zero and negative included) |
 | `aperture_type` | 0 | int | shape code (see TL;DR table) |
 | `a`, `b` | None | mm | legacy kwargs, mapped onto `dx` / `dy` |
 
@@ -123,6 +169,7 @@ The check runs in `apply(beam)` (Aperture is a zero-length
   each particle's straight line, with `drift_single_push` on; at
   sub-step bundle ends with it off); use a dedicated `Aperture`
   element for shaped (rectangular/finger) collimators at a point.
+  A finger is a one-sided plate, not a narrow rectangle.
 * [Aperture profile analysis](../09_diagnostics/04_aperture.md).
 
 ← [Multipole](11_multipole.md) ·

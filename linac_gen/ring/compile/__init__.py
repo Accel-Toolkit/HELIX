@@ -506,12 +506,15 @@ class _Builder:
             t = int(e.aperture_type)
             if t == Aperture.CIRCULAR:
                 self._node(nd.N_APERTURE, B.aperture("circle", e.dx * 1e-3))
-            elif t in (Aperture.RECTANGULAR, Aperture.FRACTION, Aperture.FINGER_H,
-                       Aperture.FINGER_V):
+            elif t in (Aperture.RECTANGULAR, Aperture.FRACTION):
                 self._node(nd.N_APERTURE, B.aperture("rectangle", e.dx * 1e-3, e.dy * 1e-3))
             else:
-                self._ignored[f"aperture type {t} (not simulated, as in linac tracking)"] = \
-                    self._ignored.get(f"aperture type {t} (not simulated, as in linac tracking)", 0) + 1
+                # a finger (types 4, 5) is a one-sided plate, dx its centre and dy its
+                # width: not a rectangle, and ring mode has no node for it
+                why = (f"finger aperture, type {t} (simulated in linac tracking only)"
+                       if t in (Aperture.FINGER_H, Aperture.FINGER_V)
+                       else f"aperture type {t} (not simulated, as in linac tracking)")
+                self._ignored[why] = self._ignored.get(why, 0) + 1
                 self._node(nd.N_MARKER, [])
             self._end()
             return 1

@@ -151,7 +151,7 @@ def steerer_kick_overrides(design, corrected) -> tuple:
 
 def auto_paired_correction(lattice, beam_factory, *, override_method=None,
                            n_iter: int = 5, tol_mm: float = 0.05, bpm_noise: float = 0.0,
-                           rcond=None, noise_seed: int = 0, targets=None,
+                           rcond=None, noise_seed: int | tuple | None = 0, targets=None,
                            reading_backend: str = "envelope", beam_config=None,
                            should_stop=None) -> dict:
     """Orbit correction WITHOUT ``ADJUST_STEERER`` cards: every magnetic
@@ -163,7 +163,9 @@ def auto_paired_correction(lattice, beam_factory, *, override_method=None,
     Without cards there is no per-steerer ``vmax`` clip.  Returns the
     ``run_correction_from_lattice`` dict (``method`` is ``"none"`` when the
     deck has no steerer or no BPM; ``n_pairs`` counts the steerers that
-    took part — one-to-one drops a steerer with no BPM downstream)."""
+    took part — one-to-one drops a steerer with no BPM downstream).
+    ``noise_seed`` seeds the monitor noise as in ``apply_correction``: an
+    integer selects the correction's own tagged stream."""
     from linac_gen.elements.steerer import Steerer
     from linac_gen.errors.correction import apply_correction, correction_status
     steerers = [e for e in lattice.elements if isinstance(e, Steerer) and not getattr(e, "elec", False)]

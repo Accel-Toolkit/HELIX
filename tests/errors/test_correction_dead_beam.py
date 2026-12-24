@@ -269,10 +269,13 @@ def test_alive_regime_pinned_baseline_one_to_one_svd_and_noise():
     assert res["status"] == "converged"
 
     # -- bpm_noise: pins the rng noise-draw ORDER (dead rows must still
-    #    draw so alive streams stay identical).
+    #    draw so alive streams stay identical).  The tuple is numpy
+    #    entropy as given: the stream the integer 7 selected when these
+    #    numbers were pinned (an integer now selects a tagged stream,
+    #    tests/errors/test_bpm_noise_stream.py).
     lat = _fodo_with_pair()
     kicks, hist = apply_correction(lat, _factory(), bpm_noise=0.05,
-                                   noise_seed=7, n_iter=3, tol_mm=1e-9,
+                                   noise_seed=(7,), n_iter=3, tol_mm=1e-9,
                                    history=True)
     assert kicks["STEER_1"]["bx_l"] == pytest.approx(
         -0.0011671109091573692, rel=1e-12)

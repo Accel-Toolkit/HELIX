@@ -25,7 +25,7 @@ right for H⁻ as well as protons):
     Steerer (magnetic)    -> KICKER      hkick = ∫By dl / Bρ, vkick = ∫Bx dl / Bρ
     Multipole             -> MULTIPOLE   knl, ksl (MAD-X convention already)
     Marker / BPM marker   -> MARKER / MONITOR
-    Aperture              -> RCOLLIMATOR / ECOLLIMATOR (half-apertures)
+    Aperture              -> RCOLLIMATOR / ECOLLIMATOR (half-apertures; a finger -> MARKER)
     FreqCommand           -> comment (RFCAVITY carries its own freq)
     SET_* / ADJUST_* / ERROR_* / DIAG_* / LATTICE / SPACE_CHARGE_COMP
                           -> ``! HELIX: <card>`` comment lines (nothing is
@@ -811,13 +811,15 @@ def write_madx(lattice: Lattice, filepath, ref: ReferenceParticle, *,
             defs.append(f"{nm}: MULTIPOLE, " + ", ".join(parts) + ";")
             members.append(f"  {nm}, at={at};")
         elif isinstance(elem, Aperture):
-            nm = sanitise(elem.name, "coll")
             t = int(getattr(elem, "aperture_type", 0))
+            # (reserved only where a collimator is written: an unsupported card takes
+            # its marker's name itself, and would otherwise become ``<name>_1``)
+            nm = (sanitise(elem.name, "coll")
+                  if t in (Aperture.RECTANGULAR, Aperture.FRACTION, Aperture.CIRCULAR) else None)
             dx_m, dy_m = elem.dx * _MM_TO_M, elem.dy * _MM_TO_M
             # xsize/ysize feed MAD-X TRACK's collimator losses; apertype/
             # aperture feed its APERTURE module — emit both.
-            if t in (Aperture.RECTANGULAR, Aperture.FRACTION,
-                     Aperture.FINGER_H, Aperture.FINGER_V):
+            if t in (Aperture.RECTANGULAR, Aperture.FRACTION):
                 if t != Aperture.RECTANGULAR:
                     warnings.append(
                         f"{elem.name!r}: aperture type {t} is a rectangular "
@@ -832,7 +834,13 @@ def write_madx(lattice: Lattice, filepath, ref: ReferenceParticle, *,
                             f"aperture={{{_fmt(dx_m)}}};")
                 members.append(f"  {nm}, at={at};")
             else:
-                unsupported(elem, f"aperture type {t} has no MAD-X collimator")
+                # a finger (types 4, 5) is a one-sided plate (dx its centre, dy its
+                # width): no MAD-X collimator has that shape, and a rectangle would
+                # cut a different set of particles
+                what = (f"finger aperture (type {t})"
+                        if t in (Aperture.FINGER_H, Aperture.FINGER_V)
+                        else f"aperture type {t}")
+                unsupported(elem, f"{what} has no MAD-X collimator")
                 i += 1
                 continue
         elif isinstance(elem, Marker):

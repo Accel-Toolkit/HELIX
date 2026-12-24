@@ -1,6 +1,7 @@
 """Type-aware element property editor."""
 from __future__ import annotations
 
+import contextlib
 import math
 
 from PyQt6.QtCore import Qt
@@ -228,6 +229,23 @@ _SCHEMA: dict[str, list[tuple[str, str, str]]] = {
 }
 
 
+#: A finger aperture (TraceWin types 4 and 5) is a one-sided plate: its ``dx`` is the plate's
+#: centre and its ``dy`` the plate's full width, not half-apertures.
+_FINGER_LABELS = {"dx": "Centre (dx)", "dy": "Full width (dy)"}
+
+
+def _row_label(element, attr: str, label: str) -> str:
+    """The label of an element's row: the schema's, except for a finger aperture's ``dx``/``dy``."""
+    if type(element).__name__ == "Aperture":
+        try:
+            finger = int(getattr(element, "aperture_type", 0)) in (4, 5)
+        except (TypeError, ValueError):
+            finger = False
+        if finger:
+            return _FINGER_LABELS.get(attr, label)
+    return label
+
+
 class ElementInspector(QFrame):
     def __init__(self, state: AppState):
         super().__init__()
@@ -246,6 +264,9 @@ class ElementInspector(QFrame):
         # (attribute, value label, unit), refreshed after our own commits
         self._derived_labels: list = []
         self._geometry_editors: list = []       # (attribute, editor) of such an element
+        # attribute -> (row label, schema label): relabelled when another value changes what
+        # the row means (an aperture's dx/dy with its shape)
+        self._row_labels: dict = {}
 
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
@@ -355,6 +376,7 @@ class ElementInspector(QFrame):
     def _on_selected(self, element) -> None:
         self._derived_labels = []
         self._geometry_editors = []
+        self._row_labels = {}
         while self._body_lay.count():
             item = self._body_lay.takeAt(0)
             w = item.widget()
@@ -479,11 +501,12 @@ class ElementInspector(QFrame):
         row = QFrame()
         lay = QHBoxLayout(row)
         lay.setContentsMargins(12, 4, 10, 4); lay.setSpacing(8)
-        lbl = QLabel(label); lbl.setFixedWidth(self._label_col_width())
+        lbl = QLabel(_row_label(element, attr, label)); lbl.setFixedWidth(self._label_col_width())
         lbl.setStyleSheet(
             f"color:{theme.TEXT_1}; font-size:{self._fs(-1)}px; font-weight:500;"
         )
         lay.addWidget(lbl)
+        self._row_labels[attr] = (lbl, label)
         value = getattr(element, attr, "")
         type_name = type(element).__name__
         enum_key = (type_name, attr)
@@ -674,8 +697,17 @@ class ElementInspector(QFrame):
             self._state.status_message.emit(f"{element.name}.{attr} = {value}")
             if attr in getattr(type(element), "_GEOMETRY_ATTRS", ()):
                 self._refresh_derived(element, attr)
+            if attr == "aperture_type":
+                self._retitle_rows(element)
         except Exception as exc:
             self._state.status_message.emit(f"failed: {exc}")
+
+    def _retitle_rows(self, element) -> None:
+        """Row labels that follow another value: our own commit does not rebuild the rows, so
+        an aperture's dx/dy rows are relabelled when its shape changes."""
+        for attr, (lbl, label) in self._row_labels.items():
+            with contextlib.suppress(RuntimeError):      # (a label that went with a rebuild)
+                lbl.setText(_row_label(element, attr, label))
 
     def _open_manual_for_selected(self) -> None:
         sel = self._state.selected

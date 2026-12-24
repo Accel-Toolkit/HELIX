@@ -96,9 +96,12 @@ the default element stream and `k = 2` replay the default beam stream.
 
 `stream_entropy(seed, *key)` (at least one key) gives auxiliary per-seed
 streams that cannot coincide with any of these for seeds and keys
-below 2³². Note that `ErrorStudy.run`'s own particle sampling and
-multi-particle BPM noise do not see `rng_stream`. The ensemble draws its BPM offsets and noise
-from one, keyed by the study's stream.
+below 2³². The monitor noise of a study's orbit correction is one of
+them, keyed by the study's stream (from version 1.25.2; see
+[Orbit correction → Monitor noise](07_correction.md#monitor-noise)).
+`ErrorStudy.run`'s own particle sampling does not see `rng_stream`.
+The ensemble draws its BPM offsets and noise from another, keyed by
+the study's stream too.
 
 `linac_gen.errors.ensemble.run_jitter` uses this to draw pulse `p` on
 top of one corrected static seed from the stream `(p, 3, static_seed)`.

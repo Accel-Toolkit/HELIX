@@ -1013,7 +1013,8 @@ class EnvelopeSolver:
         elements.
         """
         # Mirror the MP tracker's exclusions: PassiveElements reuse
-        # dx/dy as geometry (Aperture half-widths — tracker zeroes them)
+        # dx/dy as geometry (Aperture half-widths, a finger's centre and
+        # width — tracker zeroes them)
         # and Multipole self-handles its misalignment inside the kick —
         # wrapping either would double-apply or corrupt.
         from linac_gen.elements.multipole import Multipole

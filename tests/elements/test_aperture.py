@@ -6,7 +6,7 @@ Covers the TraceWin shape flags (``n``) supported by ``Aperture``:
     n = 1   Circular (dx = radius)
     n = 2   Pepperpot (pass-through with warning)
     n = 3   Fraction (treated as rectangular)
-    n = 4/5 Finger (treated as rectangular for now)
+    n = 4/5 Finger (a one-sided plate: tests/elements/test_aperture_fingers.py)
     n = 6   Ring (pass-through with warning)
 """
 import numpy as np

@@ -109,6 +109,13 @@ results = study.run(n_workers=1, should_stop=None, progress_cb=None)
     means **error-study results are not bit-reproducible against
     pre-2026-07 runs** — the new statistics are the correct ones.
 
+    The BPM-noise stream became independent of the element stream only
+    in version 1.25.2: until then the noise of seed `s` repeated that
+    seed's first element-error draws (see
+    [Orbit correction → Monitor noise](07_correction.md#monitor-noise)).
+    Element and beam errors of a seed are the same in both versions;
+    corrected results with `bpm_noise > 0` are not.
+
 ### Adding errors programmatically
 
 ```python

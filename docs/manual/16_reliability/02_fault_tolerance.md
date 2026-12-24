@@ -33,7 +33,8 @@ section's peak loss density above its `w_per_m` limit (0.1 W/m in a LINAC
 section, 1 W/m elsewhere by default; sections and their names come from the
 circuit map), or the beam edge outside an aperture: (|centroid| + 3σ) over an
 element's half-aperture at its exit (a rectangular bore's per plane, a
-circular card's radius), above `aperture_edge` (1.0) and above the baseline's
+circular card's radius; a finger card, `APERTURE` types 4 and 5, has no
+half-aperture and is left out), above `aperture_edge` (1.0) and above the baseline's
 own ratio at that element, so a scraper the beam already fills does not mask
 the rest of the line (envelope mode loses no particle, so this is the term
 that sees a fault that steers the beam into the wall).  The compensated run is

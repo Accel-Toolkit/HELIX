@@ -15,17 +15,21 @@ EDGE_FLOOR = 0.5
 
 # APERTURE card shapes the tracker does not simulate (a pepperpot, a ring): no obstruction
 _NOT_SIMULATED = (2, 6)
+# finger cards (a one-sided plate: dx its centre, dy its width) scrape in tracking but have no
+# half-aperture, so they do not enter the ratio
+_FINGERS = (4, 5)
 
 
 def half_apertures(lattice) -> dict:
     """``{element index: (half-aperture x, y) in mm}`` of the elements that have one, as the
     tracker scrapes: an aperture card's own (a circular card's radius in both planes), or an
-    element's bore (its vertical half-width where it has a rectangular one)."""
+    element's bore (its vertical half-width where it has a rectangular one).  A finger card
+    (types 4 and 5) has none and is left out."""
     out = {}
     for i, e in enumerate(lattice.elements):
         if type(e).__name__ == "Aperture":
             kind = int(getattr(e, "aperture_type", 0) or 0)
-            if kind in _NOT_SIMULATED:
+            if kind in _NOT_SIMULATED or kind in _FINGERS:
                 continue
             dx = float(getattr(e, "dx", 0.0) or 0.0)
             dy = dx if kind == 1 else float(getattr(e, "dy", 0.0) or 0.0)

@@ -40,6 +40,7 @@ from typing import Iterable, Optional
 
 import numpy as np
 
+from linac_gen.errors.error_model import _BPM_NOISE_STREAM, stream_entropy
 from linac_gen.tracking.tracker import Tracker
 from linac_gen.units import SVD_RCOND_DEFAULT
 
@@ -59,7 +60,7 @@ def apply_correction(lattice, beam_factory, bpm_pattern="BPM_*",
                      bpms: Optional[Iterable] = None,
                      planes: Optional[dict] = None,
                      paired_bpms: bool = False,
-                     noise_seed: int = 0,
+                     noise_seed: "int | tuple | None" = 0,
                      history: bool = False,
                      should_stop=None,
                      targets=None,
@@ -101,6 +102,12 @@ def apply_correction(lattice, beam_factory, bpm_pattern="BPM_*",
         Correction algorithm.
     bpm_noise : float
         Optional Gaussian noise (mm) added to BPM readings.
+    noise_seed : int, tuple or None
+        Seed of the monitor noise.  An integer selects the correction's
+        own tagged stream, independent of the element- and beam-error
+        streams of an error study with the same seed; a tuple is numpy
+        entropy as given; ``None`` draws fresh entropy.  See
+        :func:`_noise_generator`.
     rcond : float, optional
         (SVD method only) Singular values below ``rcond * s_max`` are
         treated as zero.  Defaults to
@@ -221,7 +228,7 @@ def apply_correction(lattice, beam_factory, bpm_pattern="BPM_*",
     # noise_seed: BPM-noise stream.  ErrorStudy passes the per-seed value —
     # a fixed default_rng(0) made noise 100 % correlated across every
     # Monte Carlo seed, biasing residual-orbit statistics.
-    rng = np.random.default_rng(noise_seed)
+    rng = _noise_generator(noise_seed)
     iter_history: list[dict] = []
     prev_rms: Optional[float] = None
     last_corrections: dict = {}
@@ -313,6 +320,27 @@ def apply_correction(lattice, beam_factory, bpm_pattern="BPM_*",
     return (last_corrections, iter_history) if history else last_corrections
 
 
+def _noise_generator(noise_seed):
+    """The generator of an orbit correction's monitor noise.
+
+    An integer seed (Python or numpy) selects a tagged stream of its own,
+    ``stream_entropy(seed, _BPM_NOISE_STREAM)``.  Used as numpy entropy as
+    it is, seed ``s`` would repeat the numbers of another stream of the
+    same study: :class:`~linac_gen.errors.error_model.ErrorStudy` draws
+    the element errors of seed ``s`` from ``default_rng((s, 0))``, and
+    numpy pads short entropy with zeros, so ``(s, 0)`` and ``s`` are one
+    stream.
+
+    Anything else is numpy entropy as given: ``None`` for fresh entropy,
+    a tuple or a ``SeedSequence`` for a stream of the caller's choice
+    (``(s,)`` is the stream an integer ``s`` selected up to version
+    1.25.1).
+    """
+    if isinstance(noise_seed, (int, np.integer)):
+        noise_seed = stream_entropy(int(noise_seed), _BPM_NOISE_STREAM)
+    return np.random.default_rng(noise_seed)
+
+
 # ---------------------------------------------------------------------------
 # Card-driven driver
 # ---------------------------------------------------------------------------
@@ -322,7 +350,7 @@ def run_correction_from_lattice(lattice, beam_factory, *,
                                 n_iter: int = 5, tol_mm: float = 0.05,
                                 bpm_noise: float = 0.0,
                                 rcond: Optional[float] = None,
-                                noise_seed: int = 0,
+                                noise_seed: "int | tuple | None" = 0,
                                 history: bool = False,
                                 should_stop=None,
                                 targets=None,
@@ -338,6 +366,10 @@ def run_correction_from_lattice(lattice, beam_factory, *,
     ``card.target_name``).  Picks one-to-one when ``#cards == #BPMs``
     and the pairing is geometrically clean, otherwise SVD.  Honours
     each card's ``vmax`` as a per-steerer T·m clip.
+
+    ``noise_seed`` seeds the monitor noise as in
+    :func:`apply_correction`: an integer selects the correction's own
+    tagged stream, a tuple is numpy entropy as given.
 
     Returns
     -------
@@ -490,7 +522,7 @@ def apply_diagnostic_matching(lattice, beam_factory, *,
                               n_iter: int = 5, tol_mm: float = 0.05,
                               bpm_noise: float = 0.0,
                               rcond: Optional[float] = None,
-                              noise_seed: int = 0,
+                              noise_seed: "int | tuple | None" = 0,
                               should_stop=None,
                               reading_backend: str = "mp",
                               beam_config=None) -> dict:
@@ -511,8 +543,9 @@ def apply_diagnostic_matching(lattice, beam_factory, *,
 
     Parameters mirror :func:`run_correction_from_lattice`;
     ``families=None`` accepts every family that has steerer ADJUSTs,
-    else pass an iterable of family numbers.  ``targets`` as in
-    :func:`apply_correction` (default ``"deck"``).
+    else pass an iterable of family numbers.  ``targets`` and
+    ``noise_seed`` as in :func:`apply_correction` (targets default
+    ``"deck"``).
     """
     from linac_gen.elements.lattice_commands import Adjust, LatticeCommand
     from linac_gen.elements.steerer import Steerer
@@ -853,7 +886,7 @@ def _one_to_one(lattice, reader, steerers, bpms, brho,
     card may legitimately pair a steerer with a farther BPM when the
     adjacent one is served by another corrector.
     """
-    rng = rng or np.random.default_rng(0)
+    rng = rng or _noise_generator(0)
     tgt = targets or {}
     corrections = {}
 
@@ -962,12 +995,16 @@ def _svd_correction(lattice, reader, steerers, bpms, brho,
 
     ``targets`` (resolved ``{name: (tx, ty)}``): the response matrices are
     built from RAW orbit differences — targets enter ONLY the solve's
-    right-hand side (``err = orbit0 − t``).  An excluded (``None``)
+    right-hand side (``err = measured − t``).  Monitor noise enters only
+    there too: ``measured`` is the baseline orbit plus one noise draw per
+    monitor and plane, while the responses are differences of noise-free
+    tracked orbits (noise on the baseline would shift every response row
+    by ``−noise / probe kick``).  An excluded (``None``)
     target plane masks BOTH its error entry and its R row: a zero error
     with a live row would wrongly constrain the kicks to "don't move
     this BPM", but an unconstrained plane must stay free.
     """
-    rng = rng or np.random.default_rng(0)
+    rng = rng or _noise_generator(0)
     tgt = targets or {}
     if rcond is None:
         rcond = SVD_RCOND_DEFAULT
@@ -991,9 +1028,15 @@ def _svd_correction(lattice, reader, steerers, bpms, brho,
         orbit0_x[k] = r[0]
         orbit0_y[k] = r[1]
 
+    # The measured orbit: the baseline plus monitor noise (the whole x
+    # vector is drawn first, then y, masked and dead monitors included).
+    # ``orbit0`` itself stays noise-free: the responses below are formed
+    # against it.
+    meas_x = orbit0_x.copy()
+    meas_y = orbit0_y.copy()
     if bpm_noise > 0:
-        orbit0_x += rng.normal(0, bpm_noise, n_bpm)
-        orbit0_y += rng.normal(0, bpm_noise, n_bpm)
+        meas_x += rng.normal(0, bpm_noise, n_bpm)
+        meas_y += rng.normal(0, bpm_noise, n_bpm)
 
     delta_kick = 1e-2  # mrad
 
@@ -1057,8 +1100,8 @@ def _svd_correction(lattice, reader, steerers, bpms, brho,
 
     # Targets enter ONLY here (RHS of the solve); excluded planes mask
     # both the error entry and the response row.
-    err_x = orbit0_x.copy()
-    err_y = orbit0_y.copy()
+    err_x = meas_x.copy()
+    err_y = meas_y.copy()
     for k, b in enumerate(bpms):
         tx, ty = tgt.get(b.name, (0.0, 0.0))
         if tx is None:
