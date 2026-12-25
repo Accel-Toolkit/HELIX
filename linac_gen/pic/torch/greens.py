@@ -66,16 +66,19 @@ def build_integrated_greens_torch(n_grid, dx, *,
     is the (nx, ny, nz) physical grid size; ``dx`` is the (3,) cell spacing
     (may carry ``requires_grad``). Returns a ``(2nx, 2ny, 2nz)`` tensor.
 
-    Without a gradient through ``dx`` the shared-vertex construction is used
-    (one antiderivative evaluation per cell vertex; bit-identical values,
-    several times faster).  When ``dx`` requires grad the per-corner graph
-    is kept, so gradients stay bit-identical as well: the shared-vertex
-    graph accumulates the same terms in a different order (equal only to
-    about 1e-14).
+    The shared-vertex construction is used, with or without a gradient
+    through ``dx``: one antiderivative evaluation per cell vertex instead
+    of eight per cell.  The values are those of the per-corner construction
+    to the last bit.  The derivatives with respect to the spacing are the
+    same sums taken in another order: they agree with the per-corner
+    graph's to the rounding of the terms summed (about 1e-14 of their
+    sum), not bit for bit; a derivative that is a small remainder of those
+    terms (a far cell, a sum that cancels, very flat cells) agrees to
+    fewer digits, and neither graph is the more accurate one there.  Up to
+    release 1.26.1 a spacing that required grad took the per-corner graph,
+    which cost most of the time and memory of a matching Jacobian.
     """
     dx = torch.as_tensor(dx, dtype=dtype, device=device)
-    if torch.is_grad_enabled() and dx.requires_grad:
-        return _igf_torch_corners(n_grid, dx, dtype=dtype, device=device)
     return _igf_torch_vertex(n_grid, dx, dtype=dtype, device=device)
 
 
@@ -130,7 +133,9 @@ def _igf_torch_vertex(n_grid, dx, *, dtype, device) -> torch.Tensor:
 
 
 def _igf_torch_corners(n_grid, dx, *, dtype, device) -> torch.Tensor:
-    """Per-corner IGF (the original construction), kept for the autograd path."""
+    """Per-corner IGF (the original construction).  Not used by the solver:
+    kept as the reference the tests hold the shared-vertex build against,
+    in value (bit for bit) and in the derivatives (to rounding)."""
     nx, ny, nz = (int(n) for n in n_grid)
     dxx, dyy, dzz = dx[0], dx[1], dx[2]
 

@@ -1,8 +1,9 @@
-"""Torch IGF: the shared-vertex build (no gradient through dx) equals the
-per-corner build bit for bit; with a gradient the per-corner graph is used, so
-gradients are unchanged.  torch_pic_sc_kick reuses a solver only when no
-gradient flows through the grid, the reused solver gives identical fields, and
-the cache is bounded by entry count and by bytes.
+"""Torch IGF: the shared-vertex build equals the per-corner build bit for bit in
+value, with and without a gradient through dx; its derivatives with respect to
+the spacing equal the per-corner graph's to rounding and agree with central
+differences.  torch_pic_sc_kick reuses a solver only when no gradient flows
+through the grid, the reused solver gives identical fields, and the cache is
+bounded by entry count and by bytes.
 """
 from __future__ import annotations
 
@@ -41,12 +42,96 @@ def test_vertex_equals_corners_float32():
     assert torch.equal(a, b)
 
 
-def test_public_builder_uses_corner_graph_when_dx_requires_grad():
-    d1 = torch.tensor([0.071, 0.083, 0.157], dtype=torch.float64, requires_grad=True)
+# Unequal cells in unequal boxes: the three spacing derivatives are then three different numbers.
+GRAD_CASES = [((12, 12, 12), (0.071, 0.083, 0.157)), ((16, 10, 24), (0.2, 0.3, 0.7)), ((9, 14, 7), (0.5, 0.11, 0.26))]
+
+
+def _weights(shape, seed=1):
+    return torch.tensor(np.random.default_rng(seed).standard_normal(tuple(shape)))
+
+
+@pytest.mark.parametrize("dtype", [torch.float64, torch.float32], ids=["float64", "float32"])
+@pytest.mark.parametrize("n", [(3, 3, 3), (4, 3, 5), (8, 8, 8), (24, 20, 32), (33, 17, 9), (1, 2, 7)])
+@pytest.mark.parametrize("dx", DX + [(0.5, 0.11, 0.26)])
+def test_public_builder_with_a_gradient_is_the_vertex_build_with_the_corner_values(n, dx, dtype):
+    """Under a gradient through the spacing the builder takes the shared-vertex construction (up to release 1.26.1
+    it took the per-corner graph there): one antiderivative evaluation, the per-corner values to the last bit."""
+    d = torch.tensor(dx, dtype=dtype, requires_grad=True)
+    calls = []
+    plain = G.torch_antideriv_igf
+    G.torch_antideriv_igf = lambda *a: (calls.append(1), plain(*a))[1]
+    try:
+        got = G.build_integrated_greens_torch(n, d, dtype=dtype)
+    finally:
+        G.torch_antideriv_igf = plain
+    assert len(calls) == 1 and got.requires_grad and got.dtype == dtype
+    assert torch.equal(got.detach(), G._igf_torch_corners(n, d.detach(), dtype=dtype, device=None))
+
+
+@pytest.mark.parametrize("n, dx", GRAD_CASES)
+def test_spacing_derivatives_equal_the_corner_graphs_to_rounding(n, dx):
+    """The same sums in another order.  Measured: a weighted sum over all cells within 4e-14 of the sum of its
+    terms' magnitudes; a single cell's three derivatives within 5e-15 of the largest of them near the origin and
+    within 1e-11 at the far corner, where they are small remainders of much larger terms."""
+    d1 = torch.tensor(dx, dtype=torch.float64, requires_grad=True)
     d2 = d1.detach().clone().requires_grad_(True)
-    G.build_integrated_greens_torch((12, 12, 12), d1).pow(2).sum().backward()
-    G._igf_torch_corners((12, 12, 12), d2, dtype=torch.float64, device=None).pow(2).sum().backward()
-    assert torch.equal(d1.grad, d2.grad)
+    a = G.build_integrated_greens_torch(n, d1)
+    b = G._igf_torch_corners(n, d2, dtype=torch.float64, device=None)
+    w = _weights(a.shape)
+    ga = torch.autograd.grad((a * w).sum(), d1, retain_graph=True)[0]
+    gb = torch.autograd.grad((b * w).sum(), d2, retain_graph=True)[0]
+    scale = torch.autograd.grad((b.abs() * w.abs()).sum(), d2, retain_graph=True)[0].abs()
+    assert torch.all((ga - gb).abs() < 2e-12 * scale), (ga, gb)
+    # cell by cell, for a few cells and each of the three spacings
+    for cell in [(0, 0, 0), (1, 0, 0), (0, 2, 1), (n[0] - 1, n[1] - 1, n[2] - 1), (2 * n[0] - 1, 3, 2 * n[2] - 2)]:
+        ca = torch.autograd.grad(a[cell], d1, retain_graph=True)[0]
+        cb = torch.autograd.grad(b[cell], d2, retain_graph=True)[0]
+        assert torch.all((ca - cb).abs() <= 1e-9 * cb.abs().max()), (cell, ca, cb)
+
+
+def test_spacing_derivatives_in_single_precision():
+    n, dx = GRAD_CASES[0]
+    d1 = torch.tensor(dx, dtype=torch.float32, requires_grad=True)
+    d2 = d1.detach().clone().requires_grad_(True)
+    a = G.build_integrated_greens_torch(n, d1, dtype=torch.float32)
+    b = G._igf_torch_corners(n, d2, dtype=torch.float32, device=None)
+    ga = torch.autograd.grad(a.sum(), d1)[0]
+    gb = torch.autograd.grad(b.sum(), d2)[0]
+    assert torch.allclose(ga, gb, rtol=1e-4, atol=0.0), (ga, gb)
+
+
+@pytest.mark.parametrize("n, dx", GRAD_CASES)
+def test_spacing_derivatives_against_central_differences(n, dx):
+    d = torch.tensor(dx, dtype=torch.float64, requires_grad=True)
+    w = _weights((2 * n[0], 2 * n[1], 2 * n[2]))
+
+    def f(v):
+        return float((G.build_integrated_greens_torch(n, torch.tensor(v, dtype=torch.float64)) * w).sum())
+
+    auto = torch.autograd.grad((G.build_integrated_greens_torch(n, d) * w).sum(), d)[0]
+    for i in range(3):
+        best = np.inf
+        for rel in (1e-4, 1e-5, 1e-6):
+            hi, lo = list(dx), list(dx)
+            hi[i] += rel * dx[i]
+            lo[i] -= rel * dx[i]
+            best = min(best, abs((f(hi) - f(lo)) / (2 * rel * dx[i]) / float(auto[i]) - 1.0))
+        assert best < 1e-6, (i, best)                       # measured: 1e-10 to 7e-9
+
+
+def test_forward_mode_through_the_spacing_equals_reverse_mode():
+    import torch.autograd.forward_ad as fwAD
+    n, dx = GRAD_CASES[1]
+    w = _weights((2 * n[0], 2 * n[1], 2 * n[2]))
+    d = torch.tensor(dx, dtype=torch.float64, requires_grad=True)
+    reverse = torch.autograd.grad((G.build_integrated_greens_torch(n, d) * w).sum(), d)[0]
+    for i in range(3):
+        t = torch.zeros(3, dtype=torch.float64)
+        t[i] = 1.0
+        with fwAD.dual_level():
+            out = (G.build_integrated_greens_torch(n, fwAD.make_dual(d.detach(), t)) * w).sum()
+            tangent = float(fwAD.unpack_dual(out).tangent)
+        assert tangent == pytest.approx(float(reverse[i]), rel=1e-10)
 
 
 def test_public_builder_under_no_grad_matches_corners():

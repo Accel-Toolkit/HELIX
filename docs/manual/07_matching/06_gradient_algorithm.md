@@ -129,7 +129,15 @@ Per-Jacobian cost vs number of knobs `N` (no SC, matrix tracking):
 | 16 | 37 ms   | 13 ms  | **2.8×** |
 
 Crossover ~5 knobs.  With space charge the crossover sits in the
-same range and the autograd Jacobian wins ~2.25× at N=8.
+same range and the autograd Jacobian wins ~2.25× at N=8 (measured
+before release 1.26.2).  From 1.26.2 the space-charge Jacobian builds
+its Green function once per cell vertex also under a gradient.  On
+small test lines (16³ to 32³ grid, 1500 particles, runs made one after
+the other on the same machine) a one-knob match of three iterations
+and a two-knob residual with its Jacobian took between a fifth and two
+fifths of the time, the larger grid gaining more, and the match at 32³
+a quarter to a third of the peak resident memory; the matched values
+are the same.
 
 Internally the engine calls
 `torch.autograd.functional.jacobian(..., vectorize=True)` and

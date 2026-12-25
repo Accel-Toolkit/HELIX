@@ -30,6 +30,9 @@ _SC = SpaceChargeConfig(nx=32, ny=32, nz=32, grid_extent=4.0,
 
 
 def _bcfg():
+    # emit_z 0.3 pi deg MeV with beta_z 10 deg/MeV is 1.73 deg by 173 keV rms: an energy spread of 5.8 % at 3 MeV.
+    # That is far more than a linac bunch has; it is kept because it makes the two pushes differ visibly (0.2 % in
+    # the rms size on the line below; the difference is about proportional to the spread).
     return BeamConfig(species="proton", energy=3.0, frequency=352.21,
                       n_particles=10, distribution="waterbag", current=5.0,
                       emit_nx=0.25, alpha_x=0.0, beta_x=2.0,
@@ -222,3 +225,88 @@ def test_gradient_sc_recovers_known_quad():
     assert result.success, f"matching failed: cost={result.cost:.3e}"
     assert result.x_final[0] == pytest.approx(_TRUE_GRADIENT, abs=3e-3)
     assert result.cost < 1e-9
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# the Green function under a gradient: the shared-vertex build in place of release 1.26.1's per-corner graph
+# ----------------------------------------------------------------------------------------------------------------------
+def _per_corner_under_a_gradient(monkeypatch):
+    """Release 1.26.1's choice, for comparison: the per-corner graph whenever the spacing carries a gradient.
+    Returns the list the per-corner builds are counted in."""
+    from linac_gen.pic.torch import greens as G
+    from linac_gen.pic.torch import poisson as P
+    used = []
+
+    def as_in_1_26_1(n_grid, dx, *, dtype=torch.float64, device=None):
+        dx = torch.as_tensor(dx, dtype=dtype, device=device)
+        if torch.is_grad_enabled() and dx.requires_grad:
+            used.append(1)
+            return G._igf_torch_corners(n_grid, dx, dtype=dtype, device=device)
+        return G._igf_torch_vertex(n_grid, dx, dtype=dtype, device=device)
+
+    monkeypatch.setattr(P, "build_integrated_greens_torch", as_in_1_26_1)
+    return used
+
+
+def _two_knob_line(g1=6.0, g2=-5.0, x_mm=1.0, y_mm=1.3):
+    lat = Lattice()
+    lat.add(Drift("D1", length=200.0))
+    lat.add(Adjust("CMD1", target="QUAD", param_idx=2, link_group=0, vmin=-30, vmax=30, start_step=0.5))
+    lat.add(Quadrupole("QUAD_001", length=100.0, gradient=g1))
+    lat.add(Drift("D2", length=150.0))
+    lat.add(Adjust("CMD2", target="QUAD", param_idx=2, link_group=0, vmin=-30, vmax=30, start_step=0.5))
+    lat.add(Quadrupole("QUAD_002", length=100.0, gradient=g2))
+    lat.add(Drift("D3", length=200.0))
+    lat.add(SetSize("CSET", k=1.0, x_mm=x_mm, y_mm=y_mm, phi_or_z=0.0))
+    return lat
+
+
+# A 16-cube mesh for the comparisons with the per-corner graph, which at the matcher's 32 cube needs 4.5 GB.
+_SC16 = SpaceChargeConfig(nx=16, ny=16, nz=16, grid_extent=4.0, use_gpu="cpu", grid_mode="adaptive")
+
+
+def _residual_and_jacobian(lat, x):
+    """The matcher's residual with space charge (its step tracker checkpointed), and the Jacobian the engine asks for."""
+    r = _residual_with_lattice(lat, _SC16)
+    x = torch.tensor(x, dtype=torch.float64)
+    return r(x).detach(), torch.autograd.functional.jacobian(r, x, vectorize=True)
+
+
+def test_a_complete_jacobian_is_that_of_the_per_corner_green_function(monkeypatch):
+    """Two gradients, two sizes, the checkpointed step tracker, the batched Jacobian: with the shared-vertex Green
+    function the residual is the per-corner one to the last bit and the Jacobian to rounding (measured on this
+    line: the same bits, in less than half the time), and no per-corner graph is built.  A Green function without
+    its derivative would change this Jacobian by 1e-3."""
+    from linac_gen.pic.torch import greens as G
+    lat, x = _two_knob_line(), [6.0, -5.0]
+    corners = []
+    plain = G._igf_torch_corners
+    monkeypatch.setattr(G, "_igf_torch_corners", lambda *a, **k: (corners.append(1), plain(*a, **k))[1])
+    value, jac = _residual_and_jacobian(lat, x)
+    assert value.shape == (2,) and jac.shape == (2, 2) and not corners
+    used = _per_corner_under_a_gradient(monkeypatch)
+    value_c, jac_c = _residual_and_jacobian(lat, x)
+    assert used                                              # the comparison did take the per-corner graph
+    assert torch.equal(value, value_c)
+    assert float(torch.linalg.norm(jac - jac_c) / torch.linalg.norm(jac_c)) < 1e-12
+    assert float(torch.linalg.norm(jac_c)) > 1e-3 and bool((jac_c.abs() > 1e-6).all())      # four real derivatives
+
+
+def test_a_match_converges_alike_with_either_green_function(monkeypatch):
+    """The optimisation from a wrong start ends at the same gradient and meets the same tolerance with both
+    constructions.  (It shows that the matches agree, not that the Jacobian is right: a least-squares solve also
+    converges with a poorer Jacobian.  The Jacobian itself is pinned by the test above.)"""
+    def solve():
+        lat = _fodo(quad_gradient=_TRUE_GRADIENT, set_size_x_mm=1.0)
+        target = float(_residual_with_lattice(lat, _SC16)(torch.tensor([_TRUE_GRADIENT], dtype=torch.float64))[0]) + 1.0
+        return match(_fodo(quad_gradient=9.0, set_size_x_mm=target), _bcfg(), algorithm="gradient", space_charge=True,
+                     max_iter=60, mp_sc_config=_SC16)
+
+    new = solve()
+    used = _per_corner_under_a_gradient(monkeypatch)
+    old = solve()
+    assert used and new.success and old.success
+    assert new.cost < 1e-9 and old.cost < 1e-9
+    assert new.x_final[0] == pytest.approx(_TRUE_GRADIENT, abs=3e-3)
+    assert new.x_final[0] == pytest.approx(old.x_final[0], abs=1e-9)
+

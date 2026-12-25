@@ -7,8 +7,9 @@ match with space charge then optimised a model the Tracker no longer used.  Pinn
 * with the push on (the default) the step tracker lands on the Tracker's particles to rounding, on lines without
   losses that hold every supported element, with and without space charge (so also: the momenta are taken again
   after every kick, and the kicks sit where the Tracker puts them);
-* with the push off it gives the results of release 1.26.0 to the last bit (``fixtures/step_tracker_release_1_26_0.npz``,
-  made on that release by ``fixtures/make_step_tracker_reference.py``), values and derivatives;
+* with the push off it gives the results of release 1.26.0 (``fixtures/step_tracker_release_1_26_0.npz``, made on
+  that release by ``fixtures/make_step_tracker_reference.py``): the particles to the last bit, the derivatives to the
+  last bit without space charge and to rounding with it;
 * its derivatives with respect to a quadrupole gradient, a solenoid field and a bend angle are those of the
   function it computes (central differences), through space charge, for sizes and for the phase;
 * checkpointing and the vectorised Jacobian of the matcher do not change them, and the push chosen at the start
@@ -284,12 +285,14 @@ def test_a_bend_with_its_field_off_goes_straight_to_its_rotated_exit_face():
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# the push off: release 1.26.0, bit for bit
+# the push off: release 1.26.0 (particles bit for bit; derivatives through space charge to rounding)
 # ----------------------------------------------------------------------------------------------------------------------
 # The stored numbers are release 1.26.0's.  The space-charge kick goes through torch's FFT, whose rounding belongs to
-# the torch build: with the torch and the machine that made the file (recorded in it) the same bits are asked for;
-# with others the numbers to rounding (torch 2.16 against the file's 2.10: 4e-14 in the particles, 2e-15 in the
-# derivatives).  That the two RELEASES give the same bits was checked by running both side by side in one environment.
+# the torch build: with the torch and the machine that made the file (recorded in it) the same bits are asked for
+# in the particles; with others the numbers to rounding (torch 2.16 against the file's 2.10: 4e-14 in the particles,
+# 2e-15 in the derivatives).  The derivatives are asked for to rounding everywhere: since release 1.26.2 the Green
+# function under a gradient is the shared-vertex build, which sums the same terms in another order (2e-15 here).
+# That the RELEASES give the same bits in the particles was checked by running them side by side in one environment.
 STORED = ("release", "torch", "machine")
 SAME_LIBRARIES = (str(REFERENCE["torch"]) == torch.__version__
                   and str(REFERENCE["machine"]) == f"{platform.system()} {platform.machine()}")
@@ -318,7 +321,10 @@ def test_one_matrix_is_release_1_26_0(key):
     apart = np.abs(values - REFERENCE[key]).max()
     if SAME_LIBRARIES:
         assert np.array_equal(values, REFERENCE[key]), f"not the stored bits; largest difference {apart:.1e}"
-        assert grads is None or np.array_equal(grads, REFERENCE[key + "__grad"])
+        if grads is not None and sc == "nosc":
+            assert np.array_equal(grads, REFERENCE[key + "__grad"])              # no Green function in these
+        elif grads is not None:
+            assert np.allclose(grads, REFERENCE[key + "__grad"], rtol=1e-12, atol=0.0)   # measured: 1.2e-15
     else:
         # coordinates up to 160 (mm, mrad, degrees), derivatives of 90 to 6000
         assert apart < 1e-10

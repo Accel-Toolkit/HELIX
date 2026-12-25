@@ -217,13 +217,19 @@ spacing, inputs that are not float64) always run the Python TSC.
 cell vertices (see [Kernels](03_kernels.md#build-cost)).  In adaptive
 mode, `update_grid` rebuilds it only when the cell spacing changes.
 The differentiable torch kick (`linac_gen.pic.torch.sc_kick`) uses the
-same vertex build when no gradient flows through the grid spacing.  For
-plain tensors it also reuses the solver of an identical grid from a
-small cache (at most 4 grids and 128 MiB); under any gradient, a
-`torch.func` transform, tracing or compilation it builds a fresh solver,
-and `TorchPicSolver.free_memory()` empties the cache.  With a gradient
-through the spacing it builds the original per-corner graph, so
-gradients are unchanged.
+same vertex build, with or without a gradient through the grid spacing.
+When no gradient flows through the grid it also reuses the solver of an
+identical grid from a small cache (at most 4 grids and 128 MiB); under a
+gradient through the grid, a `torch.func` transform, tracing or
+compilation it builds a fresh solver, and `TorchPicSolver.free_memory()`
+empties the cache.  Up to release 1.26.1 a gradient through the spacing
+took the original per-corner graph (eight antiderivative evaluations per
+cell), which was most of the time and memory of a matching Jacobian.
+The vertex build gives the same values to the last bit.  Its
+derivatives with respect to the spacing are the same sums in another
+order: they agree with the per-corner graph's to the rounding of the
+terms summed (about 10⁻¹⁴ of their sum); a derivative that is a small
+remainder of those terms agrees to fewer digits.
 
 ## Cross-references
 

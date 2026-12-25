@@ -4,7 +4,8 @@
 TREE is a source tree of the release whose results are frozen: release 1.26.0 (commit b6be0696), where the step
 tracker pushed every particle with the reference particle's matrices whatever the per-particle setting said.
 ``test_torch_step_tracker_own_momentum.py`` asks later releases for the same numbers with the per-particle push switched
-off: the same bits where torch and the machine are those recorded here, to rounding elsewhere.
+off: the same bits where torch and the machine are those recorded here (the derivatives through space charge to
+rounding, since release 1.26.2), to rounding elsewhere.
 The lines are those of ``tests/tracking/step_tracker_cases.py`` (taken from the folder this script is in, since the
 release does not have that file): each without and with space charge, and where a line has a tunable magnet also with
 its design value handed in as a tensor, with the derivative of a scalar of the exit beam with respect to it.

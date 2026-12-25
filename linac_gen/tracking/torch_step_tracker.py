@@ -28,7 +28,9 @@ gradient, field or bend angle stays in the graph through the per-particle
 factors.  A pole-face element stays linear and a dipole with a field index
 keeps its one matrix, as in the Tracker.  With the push off (``--one-matrix``)
 every particle gets the reference particle's matrix, as this tracker always
-did: its results are then those of release 1.26.0 to the last bit.  (The
+did: its particles are then those of release 1.26.0 to the last bit, and its
+derivatives to rounding (since release 1.26.2 the Green function of the
+space-charge kick sums its terms in another order under a gradient).  (The
 pre-composed matrices of ``torch_tracking`` do not depend on the setting.)
 
 What it does not have: misalignments, thin multipoles and steerers, the offset
