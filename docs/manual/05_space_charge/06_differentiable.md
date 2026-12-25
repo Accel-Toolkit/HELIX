@@ -97,10 +97,11 @@ numpy PIC (14-core Mac, 2026-10-11).
 | torch Poisson solve vs `PoissonSolverFFT` | 1e-9 |
 | torch CIC / TSC deposit + gather vs numpy | 1e-12 |
 | `TorchPicSolver.kick` vs `PicSolver.kick` (matched grid mode) | 1e-9 |
-| End-to-end MP+SC tracking vs numpy `Tracker` | 6e-8 |
+| End-to-end MP+SC tracking vs numpy `Tracker` | 5e-12 mm, mrad, deg on the lines of `test_torch_step_tracker_own_momentum.py` (the earlier tests of `test_torch_step_tracker.py` ask for 1e-6) |
 
-Tests under `tests/pic/torch/` and
-`tests/tracking/test_torch_step_tracker.py`.
+Tests under `tests/pic/torch/`,
+`tests/tracking/test_torch_step_tracker.py` and
+`tests/tracking/test_torch_step_tracker_own_momentum.py`.
 
 ## Implementation
 
@@ -131,7 +132,25 @@ Tests under `tests/pic/torch/` and
   numerical model differs from the numpy fixed-grid solver.
 * `linac_gen.tracking.torch_step_tracker.track_beam_torch_stepwise`
   — step-by-step differentiable tracker that interleaves torch
-  element maps and the torch SC kick.  Gradient checkpointing is
+  element maps and the torch SC kick.  It follows the per-particle
+  setting, as the tracker does: with it on (the default) drifts,
+  quadrupoles, solenoids and dipole bodies push each particle with
+  its own momentum and time of flight, and the result is the
+  tracker's to rounding on a line without losses (an element may
+  have a negative length; pole-face elements stay linear and a
+  dipole with a field index keeps its one matrix, as in the
+  tracker).  The rounding of a bend's circle grows with its radius.
+  The step tracker has no misalignments, thin multipoles, steerers,
+  matrix-element offsets, higher multipoles of a quadrupole,
+  space-charge compensation, change of the space-charge grid along
+  the line, or apertures; its space-charge kick is the adaptive one
+  of this page (no fixed grid, no reuse of a solve, no bunch-train
+  images, no CSR).  `per_particle=` chooses the push for one call.  A
+  gradient or a solenoid field that stands at exactly zero is pushed
+  as a drift, as the tracker does; handed in as a variable it keeps
+  its derivative (see the module's notes for the phase at that
+  point).  Reverse and forward mode give the same derivatives.
+  Gradient checkpointing is
   available (`checkpoint=True`) for long lattices; the SC residual
   builder enables it automatically.
 

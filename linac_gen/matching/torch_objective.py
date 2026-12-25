@@ -343,6 +343,9 @@ def build_torch_residual_sc(lattice, beam_cfg, ref, variables, constraints,
     (:func:`linac_gen.tracking.torch_step_tracker.track_beam_torch_stepwise`)
     instead of a linear sigma-matrix transport. A fixed-seed macro-particle
     bunch keeps the residual — and its autograd Jacobian — deterministic.
+    The particles are pushed as the Tracker pushes them: each with its own
+    momentum unless the per-particle setting (``linac_gen.core.momentum``)
+    is off when the residual is built.
 
     Raises
     ------
@@ -352,9 +355,38 @@ def build_torch_residual_sc(lattice, beam_cfg, ref, variables, constraints,
         silently DROP the misalignment from the physics (2026-07-25
         review, claim 8).  The torch matrix path (no-SC gradient) does
         apply tilt rotations; this limitation is specific to the SC
-        step tracker.
+        step tracker.  Also if a quadrupole carries higher multipoles
+        (G3..G6), for a thin multipole or a steerer with a kick, for a
+        matrix element with an offset, for a space-charge grid card that
+        the configuration would apply, and if an element compensates
+        space charge: the step tracker has none of these.
+
+    Warns
+    -----
+    AdaptiveOnlyBackendWarning
+        If ``sc_cfg`` asks for a fixed grid: the torch kick re-fits its
+        grid to the beam at every kick.  Nor does it have the reuse of a
+        solve (``reuse_every``), bunch-train images or CSR; the bunch is
+        the matcher's own (a Gaussian sample of the input beam matrix,
+        about the axis), without losses at apertures.
     """
+    import warnings
+
+    from linac_gen.elements.matrix_element import MatrixElement
+    from linac_gen.elements.multipole import Multipole
+    from linac_gen.elements.sc_grid import ScGridDirective
     from linac_gen.elements.space_charge_comp import SpaceChargeComp
+    from linac_gen.elements.steerer import Steerer
+    from linac_gen.pic.methods import card_policy
+    from linac_gen.pic.torch.solver import AdaptiveOnlyBackendWarning
+    if getattr(sc_cfg, "grid_mode", "fixed") == "fixed":
+        # the same notice the torch space-charge backend gives: what is matched is the adaptive-grid model
+        warnings.warn(
+            "gradient+SC matching is ADAPTIVE-ONLY: its tracker re-fits the space-charge grid to the beam at "
+            "every kick and does not honour grid_mode='fixed' — the match optimises a different numerical "
+            "model than a multiparticle run with the fixed grid.  Set grid_mode='adaptive' to match the model "
+            "that run will use, or use 'least_squares' with cost_solver='mp'.",
+            AdaptiveOnlyBackendWarning, stacklevel=2)
     for el in lattice.elements:
         if getattr(el, "is_misaligned", False):
             raise ValueError(
@@ -364,6 +396,32 @@ def build_torch_residual_sc(lattice, beam_cfg, ref, variables, constraints,
                 "would silently ignore.  Remove the misalignment or use "
                 "'least_squares' (the full tracker applies it)."
             )
+        if any(float(getattr(el, g, 0.0) or 0.0) != 0.0 for g in ("g3", "g4", "g5", "g6")):
+            raise ValueError(
+                f"gradient+SC matching cannot model the higher multipoles of '{getattr(el, 'name', '?')}' "
+                "(G3..G6 of its QUAD card), which the stepwise torch tracker would ignore — use "
+                "'least_squares' with cost_solver='mp' (the tracker applies them).")
+        if isinstance(el, Multipole) and any(float(v or 0.0) != 0.0 for v in (*el.knl, *el.ksl)):
+            raise ValueError(
+                f"gradient+SC matching cannot model the thin multipole '{el.name}': the stepwise torch "
+                "tracker has no such kick and would leave it out — use 'least_squares' with "
+                "cost_solver='mp' (the tracker applies it).")
+        if isinstance(el, Steerer) and (float(el.bx_l or 0.0) != 0.0 or float(el.by_l or 0.0) != 0.0):
+            raise ValueError(
+                f"gradient+SC matching cannot model the steerer '{el.name}': the stepwise torch tracker "
+                "has no such kick and would leave it out — use 'least_squares' with cost_solver='mp' "
+                "(the tracker applies it).")
+        if isinstance(el, MatrixElement) and el.offset is not None and any(float(v) != 0.0 for v in el.offset):
+            raise ValueError(
+                f"gradient+SC matching cannot model the offset of the matrix element '{el.name}': the stepwise "
+                "torch tracker has no such kick and would leave it out — use 'least_squares' with "
+                "cost_solver='mp' (the tracker applies it).")
+        if isinstance(el, ScGridDirective) and card_policy(sc_cfg) != "ignore":
+            raise ValueError(
+                f"gradient+SC matching does not follow the space-charge grid card '{el.name}' (HELIX_SC_GRID "
+                f"{el.extent_sigma:g}): its tracker keeps the configuration's grid extent along the whole "
+                "line.  Set grid_card='ignore' in the space-charge configuration, so that a multiparticle run "
+                "keeps it too, remove the card, or use 'least_squares' with cost_solver='mp'.")
         if isinstance(el, SpaceChargeComp) and float(el.factor or 0.0) != 0.0:
             raise ValueError(
                 f"gradient+SC matching cannot model space-charge compensation: "
@@ -391,6 +449,10 @@ def build_torch_residual_sc(lattice, beam_cfg, ref, variables, constraints,
     macro_charge = macro_charge_coulombs(
         float(beam_cfg.current), bunch_frequency_mhz, bunch_size)
     var_target_ids = [id(v.target) for v in variables]
+    # the push of this residual, taken once: every evaluation of one match tracks with the same one (each
+    # particle's own momentum unless the per-particle setting is off, as the Tracker)
+    from linac_gen.core import momentum
+    per_particle = momentum.enabled()
 
     def residual(x: torch.Tensor) -> torch.Tensor:
         overrides = {var_target_ids[i]: x[col_for_var[i]]
@@ -406,7 +468,7 @@ def build_torch_residual_sc(lattice, beam_cfg, ref, variables, constraints,
         tracked = track_beam_torch_stepwise(
             lattice, ref, bunch, overrides=overrides, sc_cfg=sc_cfg,
             macro_charge=macro_charge, on_nonlinear="ignore",
-            checkpoint=True)
+            checkpoint=True, per_particle=per_particle)
         centred = tracked - tracked.mean(dim=0, keepdim=True)
         sigma_out = (centred.T @ centred) / bunch.shape[0]
         chunks = [_constraint_residual_torch(c, sigma_out)

@@ -141,7 +141,8 @@ def test_backtrack_undoes_the_short_bundle(monkeypatch):
     np.testing.assert_allclose(beam.particles, p_in, rtol=1e-8, atol=1e-10)
 
 
-def test_differentiable_step_tracker_matches_the_tracker():
+@pytest.mark.parametrize("each", [False, True], ids=["one_matrix", "own_momentum"])
+def test_differentiable_step_tracker_matches_the_tracker(each):
     torch = pytest.importorskip("torch")
     from linac_gen.tracking.torch_step_tracker import track_beam_torch_stepwise
 
@@ -152,14 +153,14 @@ def test_differentiable_step_tracker_matches_the_tracker():
     beam = _beam(n=200, current=12.0, seed=7)
     x0 = beam.particles.copy()
     beam_np = copy.deepcopy(beam)
-    # the torch tracker is the linear one-matrix push (torch_step_tracker): the numpy tracker with the same push
+    # the torch tracker follows the per-particle setting, as the numpy tracker does: the same push in both
     from linac_gen.core import momentum
-    with momentum.setting(False):
-        Simulation(lattice(), beam_np, space_charge=SC_ADAPTIVE).run()
-    assert beam_np.n_alive == beam.n_particles
     macro = (beam.current * 1e-3) / (beam.bunch_frequency * 1e6) / beam.n_particles
-    out = track_beam_torch_stepwise(lattice(), _ref(), x0, sc_cfg=SC_ADAPTIVE,
-                                    macro_charge=macro)
+    with momentum.setting(each):
+        Simulation(lattice(), beam_np, space_charge=SC_ADAPTIVE).run()
+        out = track_beam_torch_stepwise(lattice(), _ref(), x0, sc_cfg=SC_ADAPTIVE,
+                                        macro_charge=macro)
+    assert beam_np.n_alive == beam.n_particles
     assert isinstance(out, torch.Tensor)
     scale = float(np.abs(beam_np.particles).max())
     np.testing.assert_allclose(out.detach().numpy(), beam_np.particles,

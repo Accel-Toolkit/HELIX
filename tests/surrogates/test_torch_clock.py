@@ -66,7 +66,10 @@ def test_the_stepwise_torch_tracker_too():
     el = _off_cavity()
     ref = _at(F_OLD)
     X = np.random.default_rng(3).normal(size=(16, 6)) * [0.5, 0.5, 0.5, 0.5, 2.0, 1e-4]
-    got = track_beam_torch_stepwise(_line(_surr(el)), ref.copy(), torch.as_tensor(X)).detach().numpy()
+    # against the line's matrix: the one-matrix push (with each particle's own momentum the drifts beside the
+    # cavity are not a matrix)
+    got = track_beam_torch_stepwise(_line(_surr(el)), ref.copy(), torch.as_tensor(X),
+                                    per_particle=False).detach().numpy()
     want = (compute_transfer_matrix(_line(copy.deepcopy(el)), ref.copy()) @ X.T).T
     np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-9)
 

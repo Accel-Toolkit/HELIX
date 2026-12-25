@@ -83,14 +83,38 @@ naming the offending variable / constraint / element.
 * **With SC** — `build_torch_residual_sc` tracks a macro-particle
   bunch through the differentiable PIC step tracker
   (`track_beam_torch_stepwise`) and forms residuals from
-  `cov(tracked)`.  This is the only way to match *through* non-
+  `cov(tracked)`.  The bunch is pushed as the multiparticle tracker
+  pushes it — each particle with its own momentum, or every particle
+  with the reference's matrix under `--one-matrix`
+  ([tracking modes](../02_concepts/03_tracking_modes.md#each-particles-own-momentum))
+  — with the space-charge kicks in the same places, so a matched
+  setting meets its targets when the same bunch is tracked with the
+  same mesh.  The push is taken when the match starts and kept to its
+  end.  This is the only way to match *through* non-
   linear PIC space charge in HELIX — the classic
   `least_squares` + space-charge path uses the *envelope* SC model,
   which is a fundamentally different (linear-ish, analytic)
   physics approximation.  The solve honours `mp_sc_config` (grid,
   extent, kernel) and `mp_n_particles` when you pass them (2026-07:
   they used to be silently ignored here); the defaults are a
-  CPU-friendly 32³ grid, ±4σ extent, 1500 particles.  Continuous
+  CPU-friendly 32³ grid, ±4σ extent, 1500 particles.  Kicks the step
+  tracker does not have are refused, with the element's name, and
+  not left out of the model: a misaligned element, space-charge
+  compensation (`SPACE_CHARGE_COMP`), a quadrupole with higher
+  multipoles (G3..G6 of its `QUAD` card), a thin multipole and a
+  steerer with a kick, a matrix element with an offset, and a
+  `HELIX_SC_GRID` card unless the space-charge configuration ignores
+  it (`grid_card="ignore"`, or `"auto"` on an adaptive grid);
+  `least_squares` with the multiparticle cost (`cost_solver="mp"`)
+  uses the tracker itself.  The model has its limits, which are not
+  refused: the bunch is the matcher's own (a Gaussian sample of the
+  input beam matrix about the axis, whatever the distribution type
+  and the centroid offsets of the beam configuration), there are no
+  apertures and no losses, and the space-charge kick re-fits its
+  grid to the beam at every kick: a fixed grid (the match then
+  gives an `AdaptiveOnlyBackendWarning`), the reuse of a solve over
+  several kicks, bunch-train images and CSR are not in it.
+  Continuous
   (DC) beams are refused — the torch model has no DC SC branch.
 
 ## Performance

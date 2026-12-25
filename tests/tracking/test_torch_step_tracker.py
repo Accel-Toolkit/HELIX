@@ -24,8 +24,9 @@ from linac_gen.io.tracewin_parser import parse_tracewin
 
 @pytest.fixture(autouse=True)
 def _one_matrix_numpy_tracker():
-    """The torch tracker pushes every particle with the reference's one matrix (it is linear by design, see
-    torch_step_tracker); the numpy tracker it is compared with does the same with the per-particle push off."""
+    """These tests pin the one-matrix push: with the per-particle push off both the torch step tracker and the
+    numpy tracker it is compared with give every particle the reference's matrix, and without space charge that is
+    the pre-composed matrix.  The per-particle push (the default) is in test_torch_step_tracker_own_momentum."""
     from linac_gen.core import momentum
     with momentum.setting(False):
         yield

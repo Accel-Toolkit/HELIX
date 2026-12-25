@@ -274,7 +274,8 @@ Jacobian with an *exact* one from differentiable tracking.  It covers
 SET_TWISS / SET_SIZE matching of quad / solenoid / dipole knobs — and,
 with **Space charge** ticked, matches *through* the non-linear PIC
 space charge (a macro-particle bunch tracked by the differentiable PIC
-step tracker).  It needs an all-linear lattice — drift / quad /
+step tracker, with the push of the Convergence tab's *Multiparticle
+push* box, as a multiparticle run).  It needs an all-linear lattice — drift / quad /
 solenoid / dipole, no RF or field maps; outside that it stops with a
 clear message telling you to switch back to `least_squares`.  For
 matching sections with several knobs the exact Jacobian also runs

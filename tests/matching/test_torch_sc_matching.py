@@ -37,24 +37,24 @@ def _bcfg():
                       emit_z=0.3, alpha_z=0.0, beta_z=10.0)
 
 
-def _fodo(quad_gradient, set_size_x_mm):
+def _fodo(quad_gradient, set_size_x_mm, aperture=10.0):
     lat = Lattice()
-    lat.add(Drift("D1", length=200.0, aperture=10.0))
+    lat.add(Drift("D1", length=200.0, aperture=aperture))
     lat.add(Adjust("CMD1", target="QUAD", param_idx=2, link_group=0,
                     vmin=-30, vmax=30, start_step=0.5))
     lat.add(Quadrupole("QUAD_001", length=100.0, gradient=quad_gradient,
-                       aperture=10.0))
-    lat.add(Drift("D2", length=200.0, aperture=10.0))
+                       aperture=aperture))
+    lat.add(Drift("D2", length=200.0, aperture=aperture))
     lat.add(SetSize("CSET", k=1.0, x_mm=set_size_x_mm, y_mm=0.0,
                     phi_or_z=0.0))
     return lat
 
 
-def _sigma_x_at(gradient):
+def _sigma_x_at(gradient, aperture=10.0):
     """End-of-lattice sigma_x at a quad gradient, with non-linear PIC SC —
     computed through the exact residual match() uses internally."""
     bcfg = _bcfg()
-    lat = _fodo(quad_gradient=gradient, set_size_x_mm=1.0)
+    lat = _fodo(quad_gradient=gradient, set_size_x_mm=1.0, aperture=aperture)
     ref = create_beam(bcfg, seed=42).ref
     variables = collect_variables(lat, bcfg)
     constraints = collect_constraints(lat)
@@ -63,6 +63,153 @@ def _sigma_x_at(gradient):
                                 col, ncol, sc_cfg=_SC)
     # SetSize residual is sigma_x - x_mm, with x_mm = 1.0 here.
     return float(r(torch.tensor([gradient], dtype=torch.float64))[0]) + 1.0
+
+
+def _sigma_x_in_the_tracker(gradient):
+    """The same bunch the matcher's residual tracks, through the numpy Tracker with the same space-charge mesh:
+    sigma_x at the end of the line.  Without a pipe: the matcher's tracker has none, and the Tracker would lose
+    the bunch's tail on this line's 10 mm."""
+    import numpy as np
+
+    from linac_gen.core.beam import Beam
+    from linac_gen.core.simulation import Simulation
+    from linac_gen.distributions.factory import geometric_emittances, input_dispersion
+    from linac_gen.matching.torch_objective import _build_sigma_matrix, _sample_bunch
+    bcfg = _bcfg()
+    ref = create_beam(bcfg, seed=42).ref
+    ex, ey, ez = geometric_emittances(bcfg, max(float(ref.bg), 1e-9))
+    sigma_in = _build_sigma_matrix(bcfg.alpha_x, bcfg.beta_x, ex, bcfg.alpha_y, bcfg.beta_y, ey,
+                                   bcfg.alpha_z, bcfg.beta_z, ez, **input_dispersion(bcfg))
+    beam = Beam(ref=ref.copy(), n_particles=1500, current=bcfg.current)
+    beam.particles[:] = _sample_bunch(sigma_in, 1500, 42)
+    Simulation(_fodo(quad_gradient=gradient, set_size_x_mm=1.0, aperture=0.0), beam, space_charge=_SC).run()
+    assert beam.n_alive == beam.n_particles
+    x = beam.particles[:, 0]
+    return float(np.sqrt(np.mean((x - x.mean()) ** 2)))
+
+
+@pytest.mark.parametrize("each", [True, False], ids=["own_momentum", "one_matrix"])
+def test_the_matchers_model_is_the_trackers(each):
+    """What a gradient match with space charge optimises is what the Tracker gives for the same bunch, with the
+    push that is set: in release 1.26.0 it was the one-matrix push even when the Tracker's was each particle's
+    own momentum, so a matched solution missed its targets when it was tracked."""
+    from linac_gen.core import momentum
+    with momentum.setting(each):
+        matcher = _sigma_x_at(_TRUE_GRADIENT, aperture=0.0)
+        tracker = _sigma_x_in_the_tracker(_TRUE_GRADIENT)
+    assert matcher == pytest.approx(tracker, abs=1e-9)             # mm: 1e-6 um
+
+
+def test_a_residual_keeps_the_push_it_was_built_with():
+    """One match, one model: a change of the setting while a match runs does not reach its residual."""
+    from linac_gen.core import momentum
+    bcfg = _bcfg()
+    lat = _fodo(quad_gradient=_TRUE_GRADIENT, set_size_x_mm=1.0)
+    ref = create_beam(bcfg, seed=42).ref
+    variables, constraints = collect_variables(lat, bcfg), collect_constraints(lat)
+    col, ncol = _link_group_index(variables)
+    x = torch.tensor([_TRUE_GRADIENT], dtype=torch.float64)
+    with momentum.setting(True):
+        r = build_torch_residual_sc(lat, bcfg, ref, variables, constraints, col, ncol, sc_cfg=_SC)
+        built = float(r(x)[0])
+    with momentum.setting(False):
+        assert float(r(x)[0]) == built
+
+
+def test_a_quadrupole_with_higher_multipoles_is_refused():
+    """The step tracker has no G3..G6 kicks: a match through them would optimise another beam than the Tracker's."""
+    lat = _fodo(quad_gradient=_TRUE_GRADIENT, set_size_x_mm=1.0)
+    next(e for e in lat.elements if e.name == "QUAD_001").g3 = 40.0
+    with pytest.raises(ValueError, match="higher multipoles of 'QUAD_001'"):
+        match(lat, _bcfg(), algorithm="gradient", space_charge=True, max_iter=3)
+
+
+def _thin_kick(kind, strength):
+    import numpy as np
+
+    from linac_gen.elements.matrix_element import MatrixElement
+    from linac_gen.elements.multipole import Multipole
+    from linac_gen.elements.steerer import Steerer
+    if kind == "sextupole":
+        return Multipole("KICK", knl=[0.0, 0.0, 40.0 * strength])
+    if kind == "skew octupole":
+        return Multipole("KICK", ksl=[0.0, 0.0, 0.0, 4.0e4 * strength])
+    if kind == "steerer, by":
+        return Steerer("KICK", by_l=1e-3 * strength)
+    if kind == "steerer, bx":
+        return Steerer("KICK", bx_l=-2e-3 * strength)
+    offset = np.zeros(6)
+    offset[5] = 0.03 * strength                      # an energy offset, MeV
+    return MatrixElement("KICK", np.eye(6), offset=offset)
+
+
+@pytest.mark.parametrize("kind, named", [("sextupole", "thin multipole 'KICK'"), ("skew octupole", "thin multipole 'KICK'"),
+                                         ("steerer, by", "steerer 'KICK'"), ("steerer, bx", "steerer 'KICK'"),
+                                         ("matrix offset", "matrix element 'KICK'")])
+def test_a_thin_kick_the_step_tracker_does_not_have_is_refused(kind, named):
+    """A thin multipole, a steerer or the offset of a matrix element leaves the matrix the identity, so the gradient
+    algorithm's gate lets it pass; with space charge the bunch is tracked, and the step tracker would leave the
+    kick out.  Without strength the element does nothing and the match runs."""
+    lat = _fodo(quad_gradient=_TRUE_GRADIENT, set_size_x_mm=1.0)
+    lat.elements.insert(3, _thin_kick(kind, 1.0))
+    with pytest.raises(ValueError, match=named):
+        match(lat, _bcfg(), algorithm="gradient", space_charge=True, max_iter=3)
+    lat.elements[3] = _thin_kick(kind, 0.0)
+    assert match(lat, _bcfg(), algorithm="gradient", space_charge=True, max_iter=2) is not None
+
+
+def _residual_with_lattice(lat, sc_cfg):
+    bcfg = _bcfg()
+    variables = collect_variables(lat, bcfg)
+    col, ncol = _link_group_index(variables)
+    return build_torch_residual_sc(lat, bcfg, create_beam(bcfg, seed=42).ref, variables, collect_constraints(lat),
+                                   col, ncol, sc_cfg=sc_cfg)
+
+
+def _residual_with(sc_cfg):
+    return _residual_with_lattice(_fodo(quad_gradient=_TRUE_GRADIENT, set_size_x_mm=1.0), sc_cfg)
+
+
+def test_a_fixed_grid_gets_the_adaptive_only_warning():
+    """The matcher's space-charge kick re-fits its grid to the beam at every kick.  A configuration that asks for a
+    fixed grid is matched in the adaptive model all the same, and says so, as the torch backend of the Tracker
+    does; the Tracker with the fixed grid gives another beam (1.8 % in the rms size on this line)."""
+    import warnings
+
+    from linac_gen.pic.torch.solver import AdaptiveOnlyBackendWarning
+    fixed = SpaceChargeConfig(nx=32, ny=32, nz=32, grid_extent=4.0, use_gpu="cpu", grid_mode="fixed")
+    with pytest.warns(AdaptiveOnlyBackendWarning, match="grid_mode='fixed'"):
+        r = _residual_with(fixed)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", AdaptiveOnlyBackendWarning)
+        adaptive = _residual_with(_SC)
+    x = torch.tensor([_TRUE_GRADIENT], dtype=torch.float64)
+    assert float(r(x)[0]) == float(adaptive(x)[0])             # the same model in both
+
+
+def test_a_grid_card_the_step_tracker_does_not_follow_is_refused():
+    """A HELIX_SC_GRID card changes the Tracker's space-charge grid from its place on; the step tracker keeps one
+    grid.  The match is refused unless the configuration tells the Tracker to ignore the card too."""
+    from linac_gen.core.config import SpaceChargeConfig
+    from linac_gen.elements.sc_grid import ScGridDirective
+    lat = _fodo(quad_gradient=_TRUE_GRADIENT, set_size_x_mm=1.0)
+    lat.elements.insert(3, ScGridDirective("GRID", 12.0))
+    with pytest.raises(ValueError, match="grid card 'GRID'"):
+        match(lat, _bcfg(), algorithm="gradient", space_charge=True, max_iter=3)
+    auto = SpaceChargeConfig(nx=32, ny=32, nz=32, grid_extent=4.0, use_gpu="cpu", grid_mode="adaptive", grid_card="auto")
+    assert _residual_with_lattice(lat, auto) is not None       # "auto" on an adaptive grid ignores the card as well
+    ignore = SpaceChargeConfig(nx=32, ny=32, nz=32, grid_extent=4.0, use_gpu="cpu", grid_mode="adaptive",
+                               grid_card="ignore")          # the matcher's own mesh; only the card's policy differs
+    assert match(lat, _bcfg(), algorithm="gradient", space_charge=True, max_iter=2, mp_sc_config=ignore) is not None
+
+
+def test_the_two_pushes_give_the_matcher_different_beams():
+    from linac_gen.core import momentum
+    with momentum.setting(True):
+        own = _sigma_x_at(_TRUE_GRADIENT)
+    with momentum.setting(False):
+        one = _sigma_x_at(_TRUE_GRADIENT)
+    assert abs(own - one) > 1e-6
 
 
 def test_gradient_sc_recovers_known_quad():

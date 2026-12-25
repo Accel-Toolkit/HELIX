@@ -125,8 +125,12 @@ wins over the project; a project without the key gets the setting HELIX
 started with.  In a batch or a scan each job runs with its own project's
 push.  The box is locked while a run is going.
 
-Analytic transfer matrices (quadrupoles, dipoles, solenoids, drifts) and the
-differentiable (torch) tracker are linear and do not depend on the setting.
+Analytic transfer matrices (quadrupoles, dipoles, solenoids, drifts), the
+differentiable ones among them, do not depend on the setting.  The
+differentiable step tracker, with which a gradient match tracks its bunch
+through space charge, follows the setting as the multiparticle tracker does:
+with it on, it lands on the tracker's particles to rounding on a line without
+losses ([gradient algorithm](../07_matching/06_gradient_algorithm.md)).
 A field map's matrix is built from pushed probe particles, so envelope runs,
 matching and ORM/LOCO follow the setting there: the matrices move by at most
 10⁻⁷ of their entries in the test maps.  The envelope's centroid also takes
