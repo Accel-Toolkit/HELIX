@@ -167,7 +167,10 @@ lattice_path=None, seed=None, sc_config=None)` writes:
   the **effective** backend resolution, including any
   `LINAC_GEN_USE_GPU` environment override (`sc_config=`).  The
   `linac_gen run` / `backtrack` CLIs and the GUI auto-save pass what
-  they have in scope automatically.  A results file now pins which
+  they have in scope automatically.  `per_particle_momentum` and
+  `static_map_slopes` (`exact` / `small-angle`) say how a multiparticle
+  run [pushed its particles](../02_concepts/03_tracking_modes.md#large-angles-in-static-magnetic-maps).
+  A results file now pins which
   code, which machine description and which numerics produced it.
 
 Files written before 2026-09-27 lack the per-step series above (they

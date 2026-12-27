@@ -28,6 +28,10 @@ UNSTRIPPED_DTYPE = np.dtype([
 ])
 
 class Beam:
+    #: True for the probe particles a field map's linear matrix is built from: a static magnetic map pushes them with
+    #: the small-angle step, its derivative on the axis (elements/field_map.py, ``exact_static_b``).
+    linear_probe = False
+
     def __init__(self, ref: ReferenceParticle, n_particles: int, current: float,
                  duty_cycle: float = 100.0):
         """Particle ensemble with a reference state.
@@ -130,14 +134,17 @@ class Beam:
     def frequency(self) -> float:
         return self.ref.frequency
 
-    def record_loss(self, particle_id: int, s: float, element_name: str) -> None:
+    def record_loss(self, particle_id: int, s: float, element_name: str, w_ref: float | None = None) -> None:
+        """Mark a particle lost at ``s`` (mm) and note its place and kinetic energy.  ``w_ref``: the reference energy
+        (MeV) its offset counts from, when that is not ``self.ref``'s (backwards the reference stands at the exit of
+        the element until the element is undone)."""
         if self.lost[particle_id]:
             return  # already lost, don't duplicate
         self.lost[particle_id] = True
         p = self.particles[particle_id]
         self._loss_list.append((
             particle_id, s, p[X], p[Y],
-            self.ref.w_kin + p[DW], element_name,
+            (self.ref.w_kin if w_ref is None else w_ref) + p[DW], element_name,
         ))
 
     @property

@@ -71,6 +71,254 @@ def bz_turn(theta):
     den = 1.0 + tt
     return (1.0 - tt) / den, (2.0 * t) / den
 
+
+# The smallest (p_z / p)^2 of the exact static-magnetic step: a slope of 1000, 89.94 degrees to the axis.  A particle the
+# field turns further does not go on along z (a magnetic mirror): the step leaves it with a slope at this limit, and
+# lose_turned_back records it as lost there.
+_PZ2_MIN = 1e-6
+_TURNED_BACK = 0.999e6          # x'^2 + y'^2 (rad^2) of such a particle
+_AT_LIMIT = 1e6                 # the slope x' (mrad) given to a particle the electric field stops
+
+
+def exact_static_b(beam) -> bool:
+    """Whether the slice of a static magnetic map follows the exact equation of motion (:func:`exact_kick`): with each
+    particle's own momentum (``linac_gen.core.momentum``, the default), except for the probe particles a linear matrix
+    is built from (``beam.linear_probe``) -- the matrix is the derivative on the axis, where the terms it lacks vanish
+    (in a map that bends the beam they are the squares of the angle to the axis)."""
+    return momentum.enabled() and not getattr(beam, "linear_probe", False)
+
+
+def _to_momentum(xp, yp):
+    """(u, v, w) of the slopes x', y' (mrad): u = p_x / p = x' / w, v = p_y / p = y' / w, w = sqrt(1 + x'^2 + y'^2)."""
+    a = xp * 1e-3
+    b = yp * 1e-3
+    w = np.sqrt((1.0 + a * a) + b * b)
+    return a / w, b / w, w
+
+
+def _to_slopes(u, v):
+    """The slopes (mrad) of u = p_x / p, v = p_y / p."""
+    r = np.sqrt(np.maximum((1.0 - u * u) - v * v, _PZ2_MIN))
+    return (u / r) * 1e3, (v / r) * 1e3
+
+
+def static_b_step(xp, yp, turn, gx, gy):
+    """The slopes x', y' (mrad) after one slice of a static magnetic field, from the exact equation of motion
+
+        x'' = (q/p) w [y' Bz - (1 + x'^2) By + x' y' Bx],
+        y'' = (q/p) w [-x' Bz + (1 + y'^2) Bx - x' y' By],      w = sqrt(1 + x'^2 + y'^2).
+
+    A magnetic field keeps |p|, and for u = p_x / p = x' / w, v = p_y / p = y' / w the equation is simply
+    du/dz = (q/p) (y' Bz - By), dv/dz = (q/p) (Bx - x' Bz): the slice turns (u, v) by ``turn * w`` (:func:`bz_turn`;
+    the path is w times the slice), takes ``gy`` off u and adds ``gx`` to v; ``turn, gx, gy = (q/p) (Bz, Bx, By) dz``.
+    For small slopes (w = 1) this is the turn and the kick of the slopes themselves, which HELIX applied to them up to
+    1.26.2.  In a solenoid of a 30 keV line the particles spiral with some 100 mrad, and there the terms move the beam
+    size by per cents."""
+    u, v, w = _to_momentum(xp, yp)
+    c, s = bz_turn(turn * w)
+    return _to_slopes((c * u + s * v) - gy, (c * v - s * u) + gx)      # differences as the compiler forms them (NaN sign)
+
+
+def static_b_unstep(xp, yp, turn, gx, gy):
+    """The inverse of :func:`static_b_step`: the kick off, then the turn back by the same angle (the turn keeps
+    u^2 + v^2, so w is found again).  A particle that no slope before the slice leads to comes out with a slope at the
+    limit (``_PZ2_MIN``): it cannot have come along z."""
+    u, v, _ = _to_momentum(xp, yp)
+    u = u + gy
+    v = v - gx
+    c, s = bz_turn(turn / np.sqrt(np.maximum((1.0 - u * u) - v * v, _PZ2_MIN)))
+    return _to_slopes(c * u - s * v, s * u + c * v)
+
+
+def static_b_step_mid(xp, yp, turn, hx, hy):
+    """:func:`static_b_step` for the drift-kick-drift step: half of the kick (``hx, hy = gx / 2, gy / 2``), the turn,
+    the other half -- second order in the slice, and undone by the same function with ``-turn, -hx, -hy``.  A particle
+    the first half turns back stays at the limit, wherever the rest of the step would take it."""
+    u, v, _ = _to_momentum(xp, yp)
+    u = u - hy
+    v = v + hx
+    q = (1.0 - u * u) - v * v
+    c, s = bz_turn(turn / np.sqrt(np.maximum(q, _PZ2_MIN)))
+    xq, yq = _to_slopes((c * u + s * v) - hy, (c * v - s * u) + hx)
+    stop = q < _PZ2_MIN
+    if np.any(stop):
+        xs, ys = _to_slopes(u, v)
+        xq = np.where(stop, xs, xq)
+        yq = np.where(stop, ys, yq)
+    return xq, yq
+
+
+def _gamma_bg2(w_ref, off, mass):
+    """gamma and (beta gamma)^2 of particles of kinetic energy ``w_ref + off`` (MeV); at or below zero ``w_ref``'s, as
+    in ``momentum.beta_gamma_at``."""
+    g1 = (w_ref + off) / mass
+    g1 = np.where(g1 > 0.0, g1, w_ref / mass)
+    gamma = 1.0 + g1
+    return gamma, g1 * (gamma + 1.0)
+
+
+def axial_kick(xp, yp, off, ez, w_ref, mass):
+    """The slopes x', y' (mrad) of particles of kinetic energy ``w_ref + off`` after ``ez = q Ez dz`` (MeV) of a slice
+    beside a static magnetic field: the energy grows by ``ez``, p_x and p_y stay, p_z^2 takes up the whole change of
+    p^2 -- x' = p_x / p_z shrinks by p_z before / p_z after.  Exact, and undone by the same function with ``-ez`` from
+    the energy it leaves.  Also returns which particles the field stops (nothing left of p_z^2, or of the energy): their
+    slopes are as they came."""
+    a = xp * 1e-3
+    b = yp * 1e-3
+    t = a * a + b * b
+    on = (ez != 0.0) & (t < _TURNED_BACK)
+    if not np.any(on):
+        return xp, yp, on
+    gamma, bg2 = _gamma_bg2(w_ref, off, mass)
+    e = ez / mass
+    q = 1.0 + ((e * (2.0 * gamma + e)) * (1.0 + t)) / bg2           # (p_z after / p_z before)^2
+    stop = on & ((q < _PZ2_MIN) | (gamma + e <= 1.0))               # below no energy at all p^2 would grow again
+    f = 1.0 / np.sqrt(np.where(on & ~stop, q, 1.0))
+    return xp * f, yp * f, stop
+
+
+def electric_kick(xp, yp, off, ex, ey, w_ref, mass):
+    """The slopes x', y' (mrad) and the energy ``w_ref + off`` (MeV) of particles after the transverse electric field
+    of a slice beside a static magnetic field, ``ex, ey = q (Ex, Ey) dz`` (MeV).  The field leaves p_z alone and does
+    work on the particle: with the total energy E and the momentum p_e along the field (times c),
+
+        dp_e/dz = k E,   dE/dz = k p_e,   k = q |E_perp| / (p_z c),
+
+    a hyperbolic turn by k dz.  The Cayley form of it, as in :func:`bz_turn`, keeps E^2 - p_e^2 exactly, needs no
+    transcendental function and is undone by the same function with ``-ex, -ey``; with t (1 + t^2 / 15) / (1 + 2 t^2 / 5)
+    for tanh(t), t = k dz / 2, the angle is right to 1e-5 of itself at k dz = 1.  For a small slope and a weak field it
+    is x' + q Ex dz / (p v).  A particle turned back keeps its slope, by which :func:`lose_turned_back` finds it; one
+    that the field would give more than 4.6 p_z c in the slice comes out at the limit, as turned back."""
+    a = xp * 1e-3
+    b = yp * 1e-3
+    t = a * a + b * b
+    on = ((ex != 0.0) | (ey != 0.0)) & (t < _TURNED_BACK)
+    if not np.any(on):
+        return xp, yp, off
+    gamma, bg2 = _gamma_bg2(w_ref, off, mass)
+    pz = np.sqrt(bg2 / (1.0 + t))                                   # p_z / (m c)
+    kx = ex / (mass * pz)
+    ky = ey / (mass * pz)
+    h = kx * kx + ky * ky
+    f = (1.0 + h / 60.0) / (1.0 + h / 10.0)                         # 2 tanh(k dz / 2) / (k dz)
+    kx = kx * f
+    ky = ky * f
+    g = a * kx + b * ky
+    h = kx * kx + ky * ky
+    den = 1.0 - 0.25 * h
+    s = (0.5 * g + gamma / pz) / den
+    xq = xp + (kx * s) * 1e3
+    yq = yp + (ky * s) * 1e3
+    oq = off + mass * ((pz * g + (0.5 * h) * gamma) / den)
+    far = den <= 0.0
+    if np.any(far):
+        xq, yq, oq = np.where(far, _AT_LIMIT, xq), np.where(far, 0.0, yq), np.where(far, off, oq)
+    return np.where(on, xq, xp), np.where(on, yq, yp), np.where(on, oq, off)
+
+
+def exact_kick(xp, yp, off, E, B, charge, ds_m, mass, w_start, dW_ref):
+    """The slopes x', y' (mrad) and the energy offset ``off`` (MeV) after the kick of one slice of a map with a static
+    magnetic field, from the whole Lorentz force of the fields ``E`` (MV/m) and ``B`` (T) at each particle: the axial
+    electric field (:func:`axial_kick`), the magnetic field with the momentum it leaves (:func:`static_b_step`), the
+    transverse electric field and its work (:func:`electric_kick`).  The offsets count from the reference: ``w_start``
+    before the slice, ``w_start + dW_ref`` after it.  A particle turned to 90 degrees or back, or stopped, comes out
+    with a slope at the limit (:func:`turned_back`), a stopped one with the energy it came with."""
+    ez = charge * E[2] * ds_m
+    w_end = w_start + dW_ref
+    xq, yq, stop = axial_kick(xp, yp, off, ez, w_start, mass)
+    halted = np.any(stop)
+    oq = off + ((np.where(stop, 0.0, ez) if halted else ez) - dW_ref)
+    beta, gamma = momentum.beta_gamma_at(w_end, mass, oq)
+    fb = ds_m * _C_LIGHT / (gamma * beta * mass)
+    xq, yq = static_b_step(xq, yq, charge * (fb * B[2]), charge * (fb * B[0]), charge * (fb * B[1]))
+    xq, yq, o2 = electric_kick(xq, yq, oq, charge * E[0] * ds_m, charge * E[1] * ds_m, w_end, mass)
+    if halted:
+        return np.where(stop, _AT_LIMIT, xq), np.where(stop, 0.0, yq), np.where(stop, oq, o2)
+    return xq, yq, o2
+
+
+def exact_unkick(xp, yp, off, E, B, charge, ds_m, mass, w_start, dW_ref):
+    """The inverse of :func:`exact_kick`.  Particles that no slope and energy before the slice lead to come out with a
+    slope at the limit: they cannot have come along z."""
+    ez = charge * E[2] * ds_m
+    w_end = w_start + dW_ref
+    xq, yq, oq = electric_kick(xp, yp, off, -(charge * E[0] * ds_m), -(charge * E[1] * ds_m), w_end, mass)
+    far = turned_back(xq, yq)                                       # at the limit, wherever the field turns it next
+    beta, gamma = momentum.beta_gamma_at(w_end, mass, oq)
+    fb = ds_m * _C_LIGHT / (gamma * beta * mass)
+    xq, yq = static_b_unstep(xq, yq, charge * (fb * B[2]), charge * (fb * B[0]), charge * (fb * B[1]))
+    xq, yq, stop = axial_kick(xq, yq, oq, -ez, w_end, mass)
+    stop = stop | far
+    if np.any(stop):
+        xq, yq, ez = np.where(stop, _AT_LIMIT, xq), np.where(stop, 0.0, yq), np.where(stop, 0.0, ez)
+    return xq, yq, oq - (ez - dW_ref)
+
+
+def exact_kick_mid(xp, yp, off, E, B, charge, ds_m, mass, w_ref):
+    """:func:`exact_kick` for the drift-kick-drift step: half of the axial and of the transverse electric field, the
+    magnetic field (:func:`static_b_step_mid`), the other halves in turn -- second order in the slice, and undone by
+    the same function with the signs of ``E`` and ``B`` turned.  All offsets count from ``w_ref``."""
+    hx, hy, hz = (charge * E[0] * ds_m) * 0.5, (charge * E[1] * ds_m) * 0.5, (charge * E[2] * ds_m) * 0.5
+    xq, yq, stop = axial_kick(xp, yp, off, hz, w_ref, mass)
+    xq, yq, oq = electric_kick(xq, yq, off + hz, hx, hy, w_ref, mass)
+    stop = stop | turned_back(xq, yq)                               # at the limit, wherever the field turns it next
+    beta, gamma = momentum.beta_gamma_at(w_ref, mass, oq)
+    fb = ds_m * _C_LIGHT / (gamma * beta * mass)
+    xq, yq = static_b_step_mid(xq, yq, charge * (fb * B[2]), (charge * (fb * B[0])) * 0.5, (charge * (fb * B[1])) * 0.5)
+    xq, yq, oq = electric_kick(xq, yq, oq, hx, hy, w_ref, mass)
+    xq, yq, late = axial_kick(xq, yq, oq, hz, w_ref, mass)
+    oq = oq + hz
+    stop = stop | late
+    if np.any(stop):
+        return np.where(stop, _AT_LIMIT, xq), np.where(stop, 0.0, yq), np.where(stop, off, oq)
+    return xq, yq, oq
+
+
+def exact_slice(beam, alive, E, B, ds, w_start, dW_ref, clock, name) -> None:
+    """The particle part of a kick-drift slice of ``ds`` (mm) of a map with a static magnetic field: :func:`exact_kick`,
+    the drift, each particle's own time of flight against the reference ``clock`` (``momentum.phase_slip_deg``), and
+    the particles that do not go on along z (:func:`lose_turned_back`)."""
+    P, sp, ds_m = beam.particles, beam.ref.species, ds * 1e-3
+    xp, yp, off = exact_kick(P[alive, 1], P[alive, 3], P[alive, 5], E, B, sp.charge, ds_m, sp.mass, w_start, dW_ref)
+    P[alive, 1], P[alive, 3], P[alive, 5] = xp, yp, off
+    P[alive, 0] += xp * ds_m
+    P[alive, 2] += yp * ds_m
+    if clock.wavelength > 0:
+        P[alive, 4] += momentum.phase_slip_deg(clock, off, ds, (xp * xp + yp * yp) * 1e-6)
+    lose_turned_back(beam, alive, name, ds_m)
+
+
+def exact_unslice(beam, alive, E, B, ds, ref_entry, dW_ref, name) -> None:
+    """The kick of :func:`exact_slice` undone (:func:`exact_unkick`), once the time of flight and the drift are off;
+    ``ref_entry``: the reference in front of the slice."""
+    P, sp = beam.particles, beam.ref.species
+    P[alive, 1], P[alive, 3], P[alive, 5] = exact_unkick(
+        P[alive, 1], P[alive, 3], P[alive, 5], E, B, sp.charge, ds * 1e-3, sp.mass, ref_entry.w_kin, dW_ref)
+    lose_turned_back(beam, alive, name, 0.0, ref_entry)
+
+
+def turned_back(xp, yp):
+    """Which of the slopes x', y' (mrad) are at the limit of the exact step: particles turned to 90 degrees or back, or
+    stopped."""
+    return (xp * xp + yp * yp) * 1e-6 >= _TURNED_BACK
+
+
+def lose_turned_back(beam, alive, name, drift_m, ref_entry=None) -> None:
+    """Record as lost the particles a map with a static magnetic field has just turned to 90 degrees or back, or
+    stopped (their slope is at the limit), where they were before the slice's last drift of ``drift_m`` (m).  They do
+    not reach the next slice; carried on with that slope they would spoil the beam's sizes and its space charge.  In a
+    backward step they are particles that cannot have come through the map; ``ref_entry``, the reference in front of
+    the slice, then gives the place and the energy."""
+    P = beam.particles
+    turned = turned_back(P[alive, 1], P[alive, 3])
+    if np.any(turned):
+        ref = beam.ref if ref_entry is None else ref_entry
+        for i in np.flatnonzero(alive)[turned]:
+            P[i, 0] -= P[i, 1] * drift_m
+            P[i, 2] -= P[i, 3] * drift_m
+            beam.record_loss(int(i), ref.s, name, w_ref=ref.w_kin)
+
+
 # The particle part of a slice of a 1-D on-axis map (geometry 1) in the
 # compiled kernel (linac_gen._fieldmap_kernels.fm1d_step), bit for bit,
 # on the HELIX thread setting; LINAC_GEN_FIELDMAP1D_KERNEL=0, or a module
@@ -118,6 +366,23 @@ def _kernel_has_bz_turn() -> bool:
             return False
         _BZ_TURN_KERNEL = bool(getattr(_k, "bz_turn", False))
     return _BZ_TURN_KERNEL
+
+
+_EXACT_KERNEL = None
+
+
+def _kernel_has_exact_kick() -> bool:
+    """True when the compiled module's steps take ``exact=`` (the whole Lorentz force in a map with a static magnetic
+    field, :func:`exact_kick`); with a module built before it the numpy step runs.  A failed import is not cached (on
+    macOS the module loads only after torch)."""
+    global _EXACT_KERNEL
+    if _EXACT_KERNEL is None:
+        try:
+            import linac_gen._fieldmap_kernels as _k
+        except ImportError:
+            return False
+        _EXACT_KERNEL = bool(getattr(_k, "exact_kick", False))
+    return _EXACT_KERNEL
 
 
 _EACH_KERNEL = None
@@ -657,6 +922,31 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         Fy_arr = np.where(zero_mask, 0.0, Fy_arr)
         return Fx_arr, Fy_arr, Fz_arr
 
+    def _sample_cart_exact(self, ch_enum: Channel, ch: FieldChannel, xs: np.ndarray, ys: np.ndarray, z_pos: float,
+                           freq_mhz: float | None = None) -> tuple:
+        """:meth:`_sample_cart` for the exact step beside a static magnetic field (:func:`exact_kick`): with the part of
+        E_z off the axis of a 1-D electric map (:meth:`_ez_r2`)."""
+        Fx, Fy, Fz = self._sample_cart(ch, xs, ys, z_pos)
+        if ch.geometry == 1 and ch_enum.is_electric:
+            rs = np.hypot(xs, ys)
+            Fz = Fz + self._ez_r2(ch_enum, ch, z_pos, freq_mhz) * (rs * rs)
+        return Fx, Fy, Fz
+
+    def _ez_r2(self, ch_enum: Channel, ch: FieldChannel, z_pos: float, freq_mhz: float | None = None) -> float:
+        """The factor of r^2 in E_z of a 1-D electric map (geometry 1): -(E'' + (w/c)^2 E) / 4, in the map's unit per
+        mm^2 (w = 0 for a static map).
+
+        It belongs to the radial field E_r = -(r/2) E': without it the field has a curl, and the work of E_r, which the
+        exact step counts, does not add up to zero across an electrostatic lens (some 100 eV at 30 keV and 20 kV).
+        With it the static field has a potential, and the RF field obeys Faraday's law together with the B_theta of
+        :meth:`_paraxial_b_theta`.  It vanishes on the axis: the reference and the matrices do not see it.  The
+        small-angle step of the maps without a static magnetic field leaves out both, the work and this term."""
+        f = float(np.interp(z_pos, ch.z, np.gradient(np.gradient(ch.Fz, ch.z), ch.z), left=0.0, right=0.0))
+        if not ch_enum.is_static:
+            k = 2.0 * np.pi * self._phase_frequency(freq_mhz) / _C_LIGHT * 1e-3    # w / c, 1/mm
+            f += k * k * float(np.interp(z_pos, ch.z, ch.Fz, left=0.0, right=0.0))
+        return -0.25 * f
+
     def _sample_cart_2d_cyl(self, ch: FieldChannel,
                             xs: np.ndarray, ys: np.ndarray,
                             z_pos: float) -> tuple:
@@ -732,6 +1022,15 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
                 Fy[i] = +fq_val * (xs[i] / ri)
         return Fx, Fy, Fz
 
+    def _phase_frequency(self, freq_mhz: float | None) -> float:
+        """The frequency (MHz) the particle phases run at: the caller's reference frequency, the map's own if there is
+        none."""
+        f_mhz = float(freq_mhz) if freq_mhz is not None and freq_mhz > 0 else 0.0
+        if f_mhz <= 0.0:
+            f_mhz = float(getattr(self, "frequency", 0.0) or 0.0) or float(
+                getattr(self.field_data, "frequency", 0.0) or 0.0)
+        return f_mhz
+
     def _paraxial_b_theta(self, ch: FieldChannel, xs: np.ndarray,
                           ys: np.ndarray, z_pos: float,
                           freq_mhz: float | None = None):
@@ -756,10 +1055,7 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         (``freq_mhz``); a map made with frequency 0 (the GUI's inserted map,
         FieldMap.from_file's default) runs on the beam's clock, and its own 0
         would give no B_theta.  The map's own frequency is only the fallback."""
-        f_mhz = float(freq_mhz) if freq_mhz is not None and freq_mhz > 0 else 0.0
-        if f_mhz <= 0.0:
-            f_mhz = float(getattr(self, "frequency", 0.0) or 0.0) or float(
-                getattr(self.field_data, "frequency", 0.0) or 0.0)
+        f_mhz = self._phase_frequency(freq_mhz)
         k = (2.0 * np.pi * f_mhz * 1e6) * 1e3 / (2.0 * (_C_LIGHT * 1e6) ** 2)
         e_on = float(np.interp(z_pos, ch.z, ch.Fz, left=0.0, right=0.0))
         return k * e_on * ys, -k * e_on * xs, np.zeros_like(xs)
@@ -857,6 +1153,7 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         Bz_tot = np.zeros(n)
 
         phi_i = phi_sync_rad + dphi_deg * (np.pi / 180.0)  # shape (n,)
+        exact = has_static_b(self.field_data.channels) and exact_static_b(beam)
 
         for ch_enum, ch in self.field_data.channels.items():
             scale = self._scale(ch_enum, ch)
@@ -870,7 +1167,8 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
                 phasor = np.sin(phi_i)
 
             # Primary field components
-            Fx_p, Fy_p, Fz_p = self._sample_cart(ch, xs, ys, z_pos)
+            Fx_p, Fy_p, Fz_p = (self._sample_cart_exact(ch_enum, ch, xs, ys, z_pos, ref.frequency) if exact
+                                else self._sample_cart(ch, xs, ys, z_pos))
 
             if ch_enum.is_electric:
                 Ex_tot += scale * phasor * Fx_p
@@ -901,6 +1199,11 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
                     Ex_tot += scale * phasor_c * Fx_c
                     Ey_tot += scale * phasor_c * Fy_c
                     Ez_tot += scale * phasor_c * Fz_c
+
+        if exact:
+            exact_slice(beam, alive, (Ex_tot, Ey_tot, Ez_tot), (Bx_tot, By_tot, Bz_tot), ds, w_start, dW_ref, ref,
+                        self.name)
+            return
 
         # ---- Longitudinal energy kick (relative to reference) ----------
         dW_i = charge_num * Ez_tot * ds_m
@@ -1017,6 +1320,9 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         turn = has_static_b(self.field_data.channels)
         if turn and not _kernel_has_bz_turn():
             return False            # a module built before the exact B_z turn
+        exact = turn and exact_static_b(beam)
+        if exact and not _kernel_has_exact_kick():
+            return False            # a module built before the exact kick (exact_kick)
         idx = np.flatnonzero(alive)
         xs = P[idx, 0]
         ys = P[idx, 2]
@@ -1037,17 +1343,22 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
                 z_pos, ch.z, np.gradient(ch.Fz, ch.z), left=0.0, right=0.0))
             chans.append((float(scale), bool(ch_enum.is_electric), phasor,
                           Fz_on, dFz_dz))
+            if exact and ch_enum.is_electric:
+                chans[-1] += (self._ez_r2(ch_enum, ch, z_pos),)         # as _sample_cart_exact
         ref = beam.ref
         if each:
             # each particle's own beta, gamma at the step's end (the kernel computes them as
             # momentum.beta_gamma_at); its own time of flight after the step, here, as the numpy step
-            kernel(P, idx, rs, chans, float(charge_num), float(ds_m), float(dW_ref),
+            turned = kernel(
+                   P, idx, rs, chans, float(charge_num), float(ds_m), float(dW_ref),
                    True, 1.0, False, 0.0, True, 0.0, 0.0,
                    turn=bool(turn), each=True, mass=float(mass_MeV), w_ref=float(ref.w_kin),
-                   c_light=float(_C_LIGHT), w_damp=float(w_start))
+                   c_light=float(_C_LIGHT), w_damp=float(w_start), **({"exact": True} if exact else {}))
             if wavelength > 0:
                 xp_f, yp_f = P[idx, 1], P[idx, 3]
                 P[idx, 4] += momentum.phase_slip_deg(ref, P[idx, 5], ds, (xp_f * xp_f + yp_f * yp_f) * 1e-6)
+            if exact and turned:
+                lose_turned_back(beam, alive, self.name, ds_m)
             return True
         do_damp = ref.beta > 0 and ref.gamma > 0 and mass_MeV > 0
         do_slip = wavelength > 0 and ref.beta > 0 and ref.gamma > 0
@@ -1106,7 +1417,8 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         current column), and the transverse kick is a 2×2 linear system
         in (x′, y′) with det = 1 + a² ≥ 1 -- for a map with a static
         magnetic channel, a rotation (``bz_turn``) plus a shift, undone
-        with the transposed rotation.  Residual is float add/sub
+        with the transposed rotation (the whole kick in closed form too:
+        ``exact_unkick``).  Residual is float add/sub
         round-off (~1 ulp/step) — no iteration needed.
 
         Parameters mirror the forward call except:
@@ -1194,6 +1506,7 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
         Bz_tot = np.zeros(n)
 
         phi_i = phi_sync_rad + dphi_deg * (np.pi / 180.0)
+        exact = has_static_b(self.field_data.channels) and exact_static_b(beam)
 
         for ch_enum, ch in self.field_data.channels.items():
             scale = self._scale(ch_enum, ch)
@@ -1203,7 +1516,8 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
                 phasor = np.cos(phi_i)
             else:
                 phasor = np.sin(phi_i)
-            Fx_p, Fy_p, Fz_p = self._sample_cart(ch, xs, ys, z_pos)
+            Fx_p, Fy_p, Fz_p = (self._sample_cart_exact(ch_enum, ch, xs, ys, z_pos, ref0.frequency) if exact
+                                else self._sample_cart(ch, xs, ys, z_pos))
             if ch_enum.is_electric:
                 Ex_tot += scale * phasor * Fx_p
                 Ey_tot += scale * phasor * Fy_p
@@ -1226,6 +1540,12 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
                     Ex_tot += scale * phasor_c * Fx_c
                     Ey_tot += scale * phasor_c * Fy_c
                     Ez_tot += scale * phasor_c * Fz_c
+
+        if exact:
+            exact_unslice(beam, alive, (Ex_tot, Ey_tot, Ez_tot), (Bx_tot, By_tot, Bz_tot), ds, ref0, dW_ref, self.name)
+            if step_idx == 0 and freq_ratio is not None and freq_ratio != 1.0:
+                beam.particles[alive, 4] /= freq_ratio
+            return
 
         dW_i = charge_num * Ez_tot * ds_m
 
@@ -1454,6 +1774,7 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
             # numerical_jacobian_batched for why this is bit-identical
             ref_copy = ref.copy()
             b = Beam(ref=ref_copy, n_particles=P.shape[0], current=0.0)
+            b.linear_probe = True      # a linear matrix: the small-angle step (exact_static_b)
             b.particles[:, :] = P
             saved = self._z_cursor_state()
             self._step_idx = 0
@@ -1513,6 +1834,7 @@ class FieldMap(FieldMapBase, Misalignment, FieldError):
             # numerical_jacobian_batched for why this is bit-identical
             ref_copy = ref.copy()
             b = Beam(ref=ref_copy, n_particles=P.shape[0], current=0.0)
+            b.linear_probe = True      # a linear matrix: the small-angle step (exact_static_b)
             b.particles[:, :] = P
             self._restore_z_cursor_state(saved)
             for _ in range(n_sub):

@@ -106,7 +106,7 @@ as TraceWin's PARTRAN does:
 | Solenoid | the hard-edge matrix with the particle's own k; the phase from its own speed along the axis (TraceWin leaves out the helix's longer path) |
 | Corrector, multipole kicks | the kick × p_ref/p (electric correctors: × β_ref p_ref / (β p)) |
 | Drift | the phase from the particle's own time of flight along its straight path, L·√(1+x′²+y′²)/β |
-| Field maps (1-D, superposed, 3-D) | the particle's own β, γ in the damping (at the start of each step) and the transverse kick; its own time of flight for the phase |
+| Field maps (1-D, superposed, 3-D) | the particle's own β, γ in the damping (at the start of each step) and the transverse kick; its own time of flight for the phase; in static magnetic maps the exact equation of motion ([below](#large-angles-in-static-magnetic-maps)) |
 
 A particle at the reference energy on the axis gets the push of the
 reference.  Edges (EDGE) stay linear, as in TraceWin; a combined-function
@@ -116,7 +116,8 @@ each kind (quadrupole, dipole, solenoid, corrector, drift: below 0.001 µm,
 0.001 µrad and 3·10⁻⁴ deg).
 
 The other choice, **one matrix** — the reference's matrix, and β, γ, for
-every particle, as HELIX did before — reproduces earlier results bit for
+every particle, and the small-angle form of the equation of motion, as
+HELIX did before — reproduces earlier results bit for
 bit: `--one-matrix` on the command line (every linac subcommand, `match`
 included), `per_particle_momentum: false` in a project's convergence
 settings, the *Multiparticle push* box of the Convergence tab, or
@@ -156,6 +157,48 @@ The difference grows with the momentum spread, the β function at the
 magnets and their strength (for a quadrupole, as K1L·β·dp/p squared): in a
 low-energy proton line with dp/p of a few 10⁻³ it is below 0.25 % of an
 emittance per quadrupole, in a compressed electron beam with 2 % dp/p and β of 300 m it is tens of percent.
+
+##### Large angles in static magnetic maps
+
+A particle in a magnetic field follows
+
+$$
+\begin{aligned}
+x'' &= \frac{q}{p}\,w\,\big[\,y'B_z - (1+x'^2)B_y + x'y'B_x\,\big] \\
+y'' &= \frac{q}{p}\,w\,\big[-x'B_z + (1+y'^2)B_x - x'y'B_y\,\big],
+\qquad w=\sqrt{1+x'^2+y'^2}
+\end{aligned}
+$$
+
+The per-particle push takes this equation in static magnetic maps
+(solenoids, correctors, quadrupoles and dipoles as maps); up to version
+1.26.2 HELIX left out the squares of the slopes there (w = 1), as the
+one-matrix push still does.  They matter where a slow beam spirals in a
+solenoid: at 30 keV, with 70 mrad rms and up to 144 mrad inside the
+solenoid, the beam size behind it was up to 1.5 % too large without space
+charge, and up to 12 % at the end of a three-solenoid line with it.  With
+the 12 mrad of a 2 MeV beam the change is below 0.1 %.  A particle that
+the field turns back (a magnetic mirror) has no slope any more: it is
+recorded as lost where it turns, and in backward tracking a particle that
+cannot have come through the map is recorded the same way, with a warning.
+
+An electric field in the same map, static or RF, acts by the whole
+Lorentz force as well.  Its longitudinal part changes p_z and leaves p_x
+and p_y as they are; its transverse part changes p_x and p_y, leaves p_z,
+and does work on the particle.  A map that gives E_z on the axis only
+(geometry 1) then also gets the part of E_z off the axis that belongs to
+its radial field ([Field map](../03_elements/07_fieldmap.md)), so that an
+electrostatic lens gives the energy back.  A particle that the longitudinal
+field stops is lost there.  Maps without a static magnetic field (cavities, an
+electrostatic element on its own) keep the small-angle push of every
+version so far: the damping p_in/p_out acts on x′ and y′ as a whole, and
+the work of the transverse field is left out.
+
+No setting gives back the push of 1.26.0 to 1.26.2 in these maps (each
+particle's own momentum, small angles).  A results file says which
+equation it was made with (`provenance`, attribute `static_map_slopes`:
+`exact` or `small-angle`; none in files of 1.26.2 and older), and a
+multiparticle study or campaign does not mix the two.
 
 **Pros**:
 

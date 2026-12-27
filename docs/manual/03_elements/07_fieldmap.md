@@ -208,6 +208,53 @@ LEBT, ε_n,y at the RFQ entrance moved 2.3 % between the 0.2 mm step
 and zero step).  Maps with electric and RF channels only keep the
 explicit kick, bit for bit.
 
+**The exact equation of motion in static magnetic maps.**  With each
+particle's own momentum (the default) the turn and the B_⊥ kick act on
+u = p_x/p = x′/w and v = p_y/p = y′/w, w = √(1 + x′² + y′²): the slice turns
+(u, v) by θ·w, since the path is w times the slice, adds
+−q·Δs·c·B_y/(γβmc²) and q·Δs·c·B_x/(γβmc²), and goes back to
+x′ = u/√(1 − u² − v²).  This is the exact equation of motion in a magnetic
+field ([Tracking modes](../02_concepts/03_tracking_modes.md#large-angles-in-static-magnetic-maps));
+for small slopes it is the turn and the kick above.  Against an
+independent integration of the vector equation of motion
+(`tests/elements/test_static_map_exact_slopes.py`: a short 0.47 T
+solenoid, 30 keV H⁻, up to 150 mrad inside) the 0.2 mm step is off by
+0.04 µm and 0.2 µrad rms; without the squares of the slopes it was off by
+30 µm and 180 µrad at any step.
+
+An electric field in the same map, static or RF, acts in the same slice by
+the whole force: first the longitudinal one, q·Δs·E_z of energy at constant
+p_x and p_y (p_z takes the whole change of p), then the magnetic field with
+the momentum this leaves, then the transverse one at constant p_z, with its
+work q·E_⊥·Δr_⊥ on the particle.  A uniform field, longitudinal or transverse,
+gives the exact slopes and energy with any number of slices (the transverse one
+to 10⁻⁵ of the kick where a single slice kicks by p_z, and far closer below).
+
+A 1-D electric map (geometry 1) is then expanded one order further off the axis:
+
+  E_z(r, z) = E(z) − (r²/4)·[E″(z) + (ω/c)²·E(z)]
+
+with ω = 0 for a static map.  This part belongs to the radial field
+E_r = −(r/2)·E′(z), whose work is counted here: without it the field has no
+potential, and 30 keV particles would leave a 20 kV lens with energies wrong by
+some 100 eV.  With it the lens gives the energy back (to 0.4 eV at 0.2 mm slices),
+and a particle off the axis of an RF gap gains by the field at its own radius.
+TraceWin calls this expansion the second order (a negative geometry number); its
+default is the first order, E_z(r, z) = E(z).  Without a static magnetic field in
+the same map HELIX uses the first order too, and leaves out the work of E_r.
+
+The probe particles of a transfer matrix keep the small-angle form, so
+the matrices are the same as before.  In a map that does not bend the
+beam (a solenoid, a quadrupole) both forms have the same derivative on
+the axis.  In a dipole or a corrector given as a map the beam leaves the
+axis direction, and the matrix lacks the squares of that angle: up to
+0.06 % of its elements at 20 mrad and 1.5 % at 100 mrad.
+
+A particle that the field turns to 90° or back is lost (a slope of 1000
+is the limit).  Give a map an aperture: without one, particles that leave
+the beam pipe are tracked on at any angle and distance and dominate the
+rms sizes.
+
 #### Compiled step for 1-D maps
 
 When every channel of the map is 1-D on axis (geometry 1) and none is
@@ -229,15 +276,15 @@ or quadrupole-gradient channel keep the numpy code, and so do 1-D maps
 with an RF electric channel: the kernel has no B_θ yet (above), and such
 a map takes about 9× longer per slice at 50,000 particles.
 
-Time per slice of a 1-D solenoid map on a 14-core Mac (2026-10-12; the
-kernel takes about √(n / 1 500) of the threads, so the envelope's twelve
-probes stay on one):
+Time per slice of a 1-D solenoid map on a 14-core Mac (2026-12-26, each
+particle's own momentum; the kernel takes about √(n / 1 500) of the
+threads, so the envelope's twelve probes stay on one):
 
 | Particles | numpy | Compiled |
 |---|---|---|
-| 12 (the envelope's probes) | 56 µs | 20 µs |
-| 5,000 | 489 µs | 85 µs |
-| 50,000 | 4.55 ms | 0.54 ms |
+| 12 (the envelope's probes) | 112 µs | 67 µs |
+| 5,000 | 567 µs | 251 µs |
+| 50,000 | 4.79 ms | 1.59 ms |
 
 `LINAC_GEN_FIELDMAP1D_KERNEL=0` keeps the numpy code, as does a compiled
 module built before the step existed.

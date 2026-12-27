@@ -684,7 +684,8 @@ class ConvergenceTab(QWidget):
             "Multiparticle runs: quadrupoles, dipoles, solenoids, correctors, multipoles and field maps push\n"
             "each particle with its own momentum, as TraceWin does (a quadrupole focuses a particle of\n"
             "momentum p by k p_ref / p; a dipole bends it on its own circle; drifts and maps use its own\n"
-            "time of flight).  Off: one matrix for every particle, as HELIX did before (reproduces older\n"
+            "time of flight; static magnetic maps follow the exact equation of motion, also at large\n"
+            "angles).  Off: one matrix for every particle, as HELIX did before (reproduces older\n"
             "results bit for bit).  Envelope runs follow it in field maps (their matrices are built from\n"
             "pushed particles) and in the centroid's corrector kicks.  Locked while a run is going.")
         self._fixed_integ = QComboBox()

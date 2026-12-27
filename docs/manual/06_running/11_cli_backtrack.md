@@ -114,8 +114,10 @@ problems (heavy losses, wrong energy, unmatched design-mode Twiss).
 
 The σ are compared on the same particles: those of the supplied exit
 beam that survive the re-track.  Particles the re-track loses at an
-aperture (the backward walk applies no cuts) are counted on their own
-and fail the check above 5 % of the exit beam.  A beam that lost
+aperture (the backward walk applies no cuts), and particles lost on the
+way back already because they cannot have come through a static magnetic map,
+are counted on their own, each kind by itself, and fail the check above 5 %
+of the exit beam together.  A beam that lost
 particles upstream in the run that produced it cannot close exactly
 with space charge on: the backward walk puts the run's whole current on
 the surviving particles (a `.dst` holds only those), so its space charge
@@ -157,6 +159,7 @@ use it when you want the full reconstructed distribution
 | Message | Meaning |
 |---|---|
 | `aperture losses are non-invertible …` | reconstruction is valid for surviving particles only |
+| `… particles cannot have come through the static magnetic map …` | followed backwards, the map's field turns them to 90° or further, or stops them: no particle in front of the map leads to them; the reconstructed beam is without them |
 | `backtrack skips N lattice command(s) …` | SET_* / ADJUST_* effects are honoured via the replay table, not re-executed |
 | `… uses grid_mode='fixed' … ADAPTIVE grids instead` | SC undo is approximate without the forward run's solver — see the tip in [Python API](01_python_api.md#backward-tracking) |
 | `… crosses the DC↔bunched transition …` | pass `--allow-dc-crossing` if the machine really has a DC front end |

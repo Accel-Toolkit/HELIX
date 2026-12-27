@@ -1,6 +1,7 @@
 """The `python -m linac_gen backtrack` subcommand."""
 
 from tests.dataguard import needs, require  # noqa: E402
+import re
 from pathlib import Path
 
 import numpy as np
@@ -130,6 +131,38 @@ def test_validate_compares_the_same_particles(tmp_path, capsys):
     assert [float(v.split("=")[1]) < 1e-9 for v in res.split(":")[1].split()] == [True] * 4
     assert abs(np.std(p[1:, 0]) - np.std(p[:, 0])) > 1.0       # what the old check compared
     assert "1 of 100 lost in the re-track" in out.out
+
+
+def test_validate_says_where_particles_were_lost(tmp_path, capsys):
+    """Behind a solenoid map an exit beam with particles that cannot have come through it (the field turns them back on
+    the way): they are lost on the way back, not in the re-track, and count towards the 5 %."""
+    from linac_gen.core.particle import H_MINUS
+    from linac_gen.io.tracewin_dst import write_dst
+    z = np.linspace(0.0, 0.3, 1001)
+    bz = 0.47 * np.exp(-((z - 0.15) / 0.045) ** 2)
+    (tmp_path / "sol.bsz").write_text("\n".join(["1000 0.3", "1.0", *(f"{q:.9g}" for q in bz)]) + "\n")
+
+    def check(name, aperture, angle):
+        deck = tmp_path / f"{name}.dat"
+        deck.write_text(f"FREQ 162.5\nDRIFT 30 {aperture} 0\nFIELD_MAP 10 300 0 0 1.0 0 0 0 sol\nDRIFT 30 0 0\nEND\n")
+        p = np.random.default_rng(4).normal(size=(400, 6)) * [12.0, angle, 12.0, angle, 5.0, 1e-5]
+        write_dst(str(tmp_path / f"{name}.dst"), p, current_mA=0.0, frequency_MHz=162.5, mass_MeV=H_MINUS.mass,
+                  w_kin_ref=0.03)
+        with pytest.warns(Warning, match="cannot have come through"):
+            rc = main(["backtrack", str(deck), "--dst", str(tmp_path / f"{name}.dst"), "--species", "H-", "--energy",
+                       "0.03", "--freq", "162.5", "--validate", "--out", str(tmp_path), "-q"])
+        return rc, capsys.readouterr()
+
+    rc, out = check("few", 0, 200.0)
+    assert rc == 0, out.err
+    lost = int(re.search(r"; (\d+) of 400 lost on the way back\)", out.out).group(1))
+    assert 0 < lost <= 20
+    assert f"{400 - lost} of 400 exit particles survive the way back and the re-track" in out.out
+    rc, out = check("many", 60, 250.0)                         # and an aperture that the walk back does not know
+    assert rc == 1
+    n, back, again = map(int, re.search(r"(\d+) of 400 exit particles \([\d.]+ %\) are lost \((\d+) on the way back, "
+                                        r"(\d+) in the re-track\)", out.err).groups())
+    assert n == back + again and back > 20 and again > 0
 
 
 def test_validate_fails_when_the_re_track_loses_particles(tmp_path, capsys):

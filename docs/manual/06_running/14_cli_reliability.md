@@ -73,7 +73,12 @@ when it finishes.
 `campaign.json` is the spec: its `lattice_sha256` pins the deck (for a
 `.lgproj`, the deck it points to as well), `spec_sha256` the spec itself and
 `circuits_sha256` the circuit map; `run` refuses a campaign whose deck, spec
-or circuit map changed.  `--force` wipes only the legs named by `--legs` (all
+or circuit map changed, and does not add multiparticle runs to finished ones that
+took static magnetic field maps with [the other equation of
+motion](../02_concepts/03_tracking_modes.md#large-angles-in-static-magnetic-maps)
+(HELIX up to 1.26.2, or `--one-matrix`); it says which legs to force, before it deletes
+or runs anything (with `--retry-failed` it can come after the failed scenarios have run
+again, when their results call for new multiparticle runs).  `--force` wipes only the legs named by `--legs` (all
 of them without it) and keeps `legs/availability/blocks.csv`; `--retry-failed`
 re-plans the compensation, verification and faults-on-seeds waves when a fault
 scenario is re-queued, since they were planned from the ranking.  Every scan-pool item's

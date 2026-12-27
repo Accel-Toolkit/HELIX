@@ -5,10 +5,13 @@ solenoids, correctors, multipole kicks and field maps with its own momentum, as 
 of strength k1 focuses a particle of momentum p by k1 * p_ref / p, a dipole bends it on a circle of radius
 rho * p / p_ref, a field map turns its field into an angle with the particle's own beta and gamma.  With the setting off
 every particle is pushed by the one matrix (or the reference beta and gamma) of the reference particle, exactly as
-HELIX did before the setting existed (it reproduces earlier results bit for bit).  Analytic transfer matrices
+HELIX did before the setting existed (it reproduces earlier results bit for bit).  In a map with a static magnetic
+field the setting also chooses the equation of motion: the whole Lorentz force at any slope with it on
+(``elements/field_map.py``, ``exact_kick``), the small-angle form with it off.  Analytic transfer matrices
 (quadrupoles, dipoles, solenoids, drifts) do not depend on it; an envelope run follows it where it pushes particles:
-the probe particles a field map's matrix is built from (the 1-D and superposed maps then damp at the step's start)
-and the centroid's corrector and multipole kicks.
+the probe particles a field map's matrix is built from (the 1-D and superposed maps then damp at the step's start; the
+equation of motion is the small-angle form for them, the derivative on the axis) and the centroid's corrector and
+multipole kicks.
 
 The setting is process-wide.  :func:`set_enabled` also writes it to the environment
 (``LINAC_GEN_PER_PARTICLE_MOMENTUM``) so that worker processes started afterwards -- parameter scans, error studies,

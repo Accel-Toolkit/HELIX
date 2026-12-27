@@ -231,7 +231,8 @@ the solenoid alone.  3-D children are integrated with the
 container's kick-drift walk (the global DKD selection for standalone
 `FieldMap3D` does not apply inside a cluster).  In a cluster with a
 child that has a static magnetic channel (a solenoid, a corrector) the
-B_z turn of (x′, y′) is an exact rotation, as in
+B_z turn of (x′, y′) is an exact rotation, and with each particle's own
+momentum the summed field pushes by the exact equation of motion, as in
 [FieldMap](07_fieldmap.md); clusters of RF maps keep the explicit kick.  The Sacherer envelope
 reads a straight cluster as the sum of its children's on-axis B_z over
 their windows (a corrector child's too).  Its steering-corrector children

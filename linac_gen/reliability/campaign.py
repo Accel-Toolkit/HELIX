@@ -420,6 +420,46 @@ class ReliabilityCampaign:
                                "mix plans")
         return c
 
+    def _mixed_static_map_slopes(self, *, more: bool = False, redone=()) -> str | None:
+        """What to say when finished multiparticle items had another equation of motion in static magnetic field maps
+        than the other ones, or than the items about to be made (``more``), else None
+        (``cli.common.mixed_static_map_slopes``).  The legs in ``redone`` are not looked at: their results are about
+        to be deleted."""
+        from linac_gen.cli.common import mixed_static_map_slopes
+        items = {it["id"]: (leg, it) for leg, its in self.plan().items() if leg not in redone for it in its
+                 if self._is_multiparticle(it) and self._is_complete(it)}
+        files = [(name, self.item_dir(it) / "results.h5") for name, (_leg, it) in items.items()]
+        files = [f for f in files if f[1].exists()]
+        found = mixed_static_map_slopes("the campaign", self._input_path, files, conv=self._load()[2],
+                                        more=more) if files else None
+        if found is None:
+            return None
+        text, odd = found
+        legs = sorted({items[name][0] for name in odd}, key=LEGS.index)
+        return (f"{text}  Force the leg{'s' if len(legs) > 1 else ''} {', '.join(legs)}{' as well' if redone else ''} to "
+                "have them made again, or finish the campaign with the HELIX and the options that began it.")
+
+    @staticmethod
+    def _is_multiparticle(item: dict) -> bool:
+        return item.get("mode") == "mp" and item.get("kind") == "point"
+
+    def _verifies_with_particles(self) -> bool:
+        """Whether the fault leg ends with multiparticle runs of cases that an envelope has ranked: they are planned
+        when the ranking is there, and the baseline is always one of them."""
+        fw = self.spec.forward or {}
+        verify = fw.get("mp_verify") or {}
+        return fw.get("mode") != "mp" and bool(verify.get("critical") or int(verify.get("top_noncritical", 0))
+                                               or (self.spec.compensation or {}).get("verify_mp"))
+
+    def _makes_multiparticle_runs(self, legs, *, force: bool, retry_failed: bool) -> bool:
+        """Whether :meth:`run` is sure to make some, as far as the plan is known before it starts."""
+        plan = self.plan(legs)
+        if any(self._is_multiparticle(it) and (force or not self._is_complete(it, retry_failed=retry_failed))
+               for items in plan.values() for it in items):
+            return True
+        return bool(plan.get("faults")) and self._verifies_with_particles() \
+            and (force or not _read_json(self.plan_dir / "manifest_mp.json"))
+
     def _check_phase_rules(self) -> None:
         """Refuse to add runs to a campaign made when HELIX set or froze the
         phases of its cavities by other rules: old and new results would not
@@ -975,12 +1015,9 @@ class ReliabilityCampaign:
         return out
 
     def _plan_mp_verification(self) -> list:
+        if not self._verifies_with_particles():
+            return []
         fw = (self.spec.forward or {}).get("mp_verify") or {}
-        if (self.spec.forward or {}).get("mode") == "mp":
-            return []
-        if not fw.get("critical") and not int(fw.get("top_noncritical", 0)) \
-                and not (self.spec.compensation or {}).get("verify_mp"):
-            return []
         ranked = self.ranking("rephased") + self.ranking("frozen")
         chosen = []
         if fw.get("critical"):
@@ -1058,6 +1095,13 @@ class ReliabilityCampaign:
         if max_workers is None:
             max_workers = int(ex.get("max_workers", 1))
         serial = serial or bool(ex.get("serial", False))
+        # Multiparticle runs are not put beside finished ones that had another equation of motion in static magnetic
+        # maps: asked before a forced leg loses its results or an hour goes into the scenarios; each wave asks again
+        # for what it has planned.
+        if self._makes_multiparticle_runs(legs, force=force, retry_failed=retry_failed):
+            mixed = self._mixed_static_map_slopes(more=True, redone=legs if force else ())
+            if mixed:
+                raise RuntimeError(mixed)
         if force and self.legs_dir.exists():
             # scoped to the selected legs; the user's block table survives
             for lg in legs:
@@ -1093,6 +1137,10 @@ class ReliabilityCampaign:
 
         def points_wave(leg, phase, items):
             todo = [it for it in items if not self._is_complete(it, retry_failed=retry_failed)]
+            if any(self._is_multiparticle(it) for it in todo):
+                mixed = self._mixed_static_map_slopes(more=True)
+                if mixed:
+                    raise RuntimeError(mixed)
             c = counters_for(items)
             return self._run_points(todo, max_workers=max_workers, serial=serial, progress_cb=progress_cb,
                                     should_stop=should_stop, leg=leg, phase=phase, counters=c)
@@ -1196,5 +1244,9 @@ class ReliabilityCampaign:
 
     # ------------------------------------------------------------------ summary
     def summarize(self):
+        mixed = self._mixed_static_map_slopes()
+        if mixed:
+            import warnings
+            warnings.warn(mixed, stacklevel=2)
         from linac_gen.reliability import summary as _summary
         return _summary.write_summary(self)

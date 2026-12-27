@@ -56,6 +56,9 @@ def _write_provenance(f, lattice_path=None, seed=None, sc_config=None,
     # each particle's own momentum in magnets and field maps, or the reference's one matrix (--one-matrix)
     from linac_gen.core import momentum
     prov.attrs["per_particle_momentum"] = bool(momentum.enabled())
+    # the equation of motion a multiparticle run has in static magnetic field maps: exact in the slopes, or the
+    # small-angle one (--one-matrix; also every file without the attribute, HELIX up to 1.26.2)
+    prov.attrs["static_map_slopes"] = "exact" if momentum.enabled() else "small-angle"
     if lattice_path:
         try:
             h = hashlib.sha256()

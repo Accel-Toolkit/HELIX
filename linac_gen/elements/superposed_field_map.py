@@ -44,8 +44,8 @@ import numpy as np
 from linac_gen.core import momentum
 
 from linac_gen.elements.base import FieldMapElement, angle_nearest, wrap_deg
-from linac_gen.elements.field_map import (P_CLOCK, P_ENTRANCE, FieldMap, _C_LIGHT,
-                                         bz_turn, has_static_b)
+from linac_gen.elements.field_map import (P_CLOCK, P_ENTRANCE, FieldMap, _C_LIGHT, bz_turn,
+                                         exact_slice, exact_static_b, exact_unslice, has_static_b)
 from linac_gen.elements.field_map_3d import FieldMap3D
 from linac_gen.elements.mixins import FieldError, Misalignment
 from linac_gen.tracking.rk4 import numerical_jacobian_batched
@@ -377,6 +377,7 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
         Bz_tot = np.zeros(n)
 
         amp = self._child_amp()
+        exact = self._static_b and exact_static_b(beam)
         for _z0, child, z_file in self._active(z_mid):
             phi_sync_rad = self._child_phase_rad(child, ref, phi_s_mid)
             phi_i = phi_sync_rad + dphi_deg * (np.pi / 180.0)
@@ -411,7 +412,8 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
                 else:
                     phasor = np.sin(phi_i)
 
-                Fx_p, Fy_p, Fz_p = child._sample_cart(ch, xs, ys, z_file)
+                Fx_p, Fy_p, Fz_p = (child._sample_cart_exact(ch_enum, ch, xs, ys, z_file, ref.frequency) if exact
+                                    else child._sample_cart(ch, xs, ys, z_file))
                 if ch_enum.is_electric:
                     Ex_tot += scale * phasor * Fx_p
                     Ey_tot += scale * phasor * Fy_p
@@ -435,6 +437,11 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
                         Ex_tot += scale * phasor_c * Fx_c
                         Ey_tot += scale * phasor_c * Fy_c
                         Ez_tot += scale * phasor_c * Fz_c
+
+        if exact:
+            exact_slice(beam, alive, (Ex_tot, Ey_tot, Ez_tot), (Bx_tot, By_tot, Bz_tot), ds, w_start, dW_ref, ref,
+                        self.name)
+            return
 
         # ---- Single-slice physics (byte-mirror of field_map.py:653-701)
         dW_i = charge_num * Ez_tot * ds_m
@@ -799,6 +806,7 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
             # numerical_jacobian_batched for why this is bit-identical
             ref_copy = ref.copy()
             b = Beam(ref=ref_copy, n_particles=P.shape[0], current=0.0)
+            b.linear_probe = True      # a linear matrix: the small-angle step (exact_static_b)
             b.particles[:, :] = P
             self._step_idx = 0
             self._z_cursor = 0.0
@@ -836,6 +844,7 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
             # numerical_jacobian_batched for why this is bit-identical
             ref_copy = ref.copy()
             b = Beam(ref=ref_copy, n_particles=P.shape[0], current=0.0)
+            b.linear_probe = True      # a linear matrix: the small-angle step (exact_static_b)
             b.particles[:, :] = P
             self._restore_walk_state(saved)
             self._z_cursor = z_from
@@ -927,6 +936,7 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
         Bz_tot = np.zeros(n)
 
         amp = self._child_amp()
+        exact = self._static_b and exact_static_b(beam)
         for _z0, child, z_file in self._active(z_mid):
             phi_sync_rad = self._child_phase_rad(child, ref0, phi_s_mid)
             phi_i = phi_sync_rad + dphi_deg * (np.pi / 180.0)
@@ -957,7 +967,8 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
                     phasor = np.cos(phi_i)
                 else:
                     phasor = np.sin(phi_i)
-                Fx_p, Fy_p, Fz_p = child._sample_cart(ch, xs, ys, z_file)
+                Fx_p, Fy_p, Fz_p = (child._sample_cart_exact(ch_enum, ch, xs, ys, z_file, ref0.frequency) if exact
+                                    else child._sample_cart(ch, xs, ys, z_file))
                 if ch_enum.is_electric:
                     Ex_tot += scale * phasor * Fx_p
                     Ey_tot += scale * phasor * Fy_p
@@ -980,6 +991,12 @@ class SuperposedFieldMap(FieldMapElement, Misalignment, FieldError):
                         Ex_tot += scale * phasor_c * Fx_c
                         Ey_tot += scale * phasor_c * Fy_c
                         Ez_tot += scale * phasor_c * Fz_c
+
+        if exact:
+            exact_unslice(beam, alive, (Ex_tot, Ey_tot, Ez_tot), (Bx_tot, By_tot, Bz_tot), ds, ref0, dW_ref, self.name)
+            if step_idx == 0 and freq_ratio is not None and freq_ratio != 1.0:
+                beam.particles[alive, 4] /= freq_ratio
+            return
 
         dW_i = charge_num * Ez_tot * ds_m
 

@@ -851,6 +851,7 @@ class _Backtracker:
                                     st.step_idx, freq_ratio=st.freq_ratio,
                                     z_entry=st.z_entry)
 
+        n_before = self.beam.n_alive
         # Bundles in reverse (the short last bundle, if any, first): each
         # was 2·k half-steps with the SC kick in the middle.
         sizes = field_map_bundle_sizes(n_int, sc_every, n_bundles)
@@ -878,6 +879,15 @@ class _Backtracker:
                 self._apply_sc_kick_negated(kick_len)
             for k in reversed(first):
                 _undo(k, steps[k])
+
+        turned = n_before - self.beam.n_alive
+        if turned:
+            # a static magnetic map's step loses them (field_map.lose_turned_back)
+            warnings.warn(
+                f"{turned} of {n_before} particles cannot have come through the static magnetic map "
+                f"'{element.name}': followed backwards, its field turns them to 90 degrees to the axis or "
+                "further, or stops them.  The reconstructed beam in front of it is without them.",
+                BacktrackWarning, stacklevel=5)
 
     def _untrack_field_map_linear(self, element, entry, species) -> None:
         """Inverse of Tracker._track_field_map using inverted per-slice

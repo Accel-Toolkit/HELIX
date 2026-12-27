@@ -38,9 +38,15 @@ from linac_gen.elements.field_map import (
     P_ENTRANCE,
     _kernel_has_bz_turn,
     _kernel_has_each_momentum,
+    _kernel_has_exact_kick,
     bz_turn,
     clock_slip_deg,
+    exact_kick_mid,
+    exact_slice,
+    exact_static_b,
+    exact_unslice,
     has_static_b,
+    lose_turned_back,
 )
 from linac_gen.io.field_map_data import FieldMapData
 from linac_gen.io.tracewin_geom import Channel
@@ -768,6 +774,12 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
                 By_tot += scaled_y
                 Bz_tot += scaled_z
 
+        if has_static_b(self.field_data.channels) and exact_static_b(beam):
+            # the time of flight against the reference at the step's start, as below
+            exact_slice(beam, alive, (Ex_tot, Ey_tot, Ez_tot), (Bx_tot, By_tot, Bz_tot), ds, w_start, dW_ref,
+                        momentum.at_energy(ref.species, w_start, ref.wavelength), self.name)
+            return
+
         # --- Longitudinal energy kick (relative to reference) ----------
         dW_i = charge * Ez_tot * ds_m          # MeV, shape (n,)
         # each particle's own momentum (linac_gen.core.momentum): its beta, gamma at the step's start, where the
@@ -868,6 +880,9 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         turn = has_static_b(self.field_data.channels)
         if turn and not _kernel_has_bz_turn():
             return False            # a module built before the exact B_z turn
+        exact = turn and exact_static_b(beam)
+        if exact and not _kernel_has_exact_kick():
+            return False            # a module built before the exact kick (field_map.exact_kick)
         idx = np.flatnonzero(alive)
         # phases and phasors exactly as below, in numpy (none for a map whose
         # channels are all static: their phasor is 1)
@@ -892,15 +907,18 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         if each:
             # each particle's own beta, gamma at the step's start (the kernel computes them as
             # momentum.beta_gamma_at); its own time of flight after the step, here, as the numpy step
-            _kd_step(P, idx, float(z_pos), chans, float(charge), float(ds_m), float(dW_ref),
+            turned = _kd_step(
+                     P, idx, float(z_pos), chans, float(charge), float(ds_m), float(dW_ref),
                      True, 1.0, False, 0.0, True, 0.0, 0.0,
                      turn=bool(turn), each=True, mass=float(mass_MeV), w_ref=float(w_start),
-                     c_light=float(_C_LIGHT_CONV))
+                     c_light=float(_C_LIGHT_CONV), **({"exact": True} if exact else {}))
             if wl > 0:
                 xp_f, yp_f = P[idx, 1], P[idx, 3]
                 P[idx, 4] += momentum.phase_slip_deg(
                     momentum.at_energy(beam.ref.species, w_start, wl), P[idx, 5], ds,
                     (xp_f * xp_f + yp_f * yp_f) * 1e-6)
+            if exact and turned:
+                lose_turned_back(beam, alive, self.name, ds_m)
             return True
         do_damp = beta > 0 and gamma > 0 and mass_MeV > 0
         do_slip = wl > 0 and beta > 0 and gamma > 0
@@ -1031,6 +1049,41 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
                 By_tot += sy
                 Bz_tot += sz
 
+        exact = has_static_b(self.field_data.channels) and exact_static_b(beam)
+        if exact:
+            # a map with a static magnetic field: the whole Lorentz force, second order like the drifts around it
+            P = beam.particles
+            P[alive, 1], P[alive, 3], off = exact_kick_mid(
+                P[alive, 1], P[alive, 3], P[alive, 5], (Ex_tot, Ey_tot, Ez_tot), (Bx_tot, By_tot, Bz_tot), charge,
+                ds_m, mass_MeV, w_start)
+            P[alive, 5] = off - dW_ref
+        else:
+            self._dkd_kick(beam, alive, (Ex_tot, Ey_tot, Ez_tot), (Bx_tot, By_tot, Bz_tot), xp_rad, yp_rad, charge,
+                           ds_m, dW_ref, beta, gamma, mass_MeV, w_start)
+
+        # ---- Second half-drift: x, y, dphi (using post-kick momenta) ---
+        if each:
+            # the second half: post-kick energy and slopes, against the reference at the step's start (where this
+            # step takes the reference's beta, gamma: the first order is the linear slip's)
+            if ref.wavelength > 0:
+                xp_f, yp_f = beam.particles[alive, 1], beam.particles[alive, 3]
+                beam.particles[alive, 4] += momentum.phase_slip_deg(
+                    momentum.at_energy(ref.species, w_start, ref.wavelength), beam.particles[alive, 5],
+                    ds * 0.5, (xp_f * xp_f + yp_f * yp_f) * 1e-6)
+        elif ref.wavelength > 0 and beta > 0 and gamma > 0:
+            beam.particles[alive, 4] += slip_half * beam.particles[alive, 5]
+        beam.particles[alive, 0] += beam.particles[alive, 1] * ds_half_m
+        beam.particles[alive, 2] += beam.particles[alive, 3] * ds_half_m
+        if exact:
+            lose_turned_back(beam, alive, self.name, ds_half_m)
+
+    def _dkd_kick(self, beam, alive, E, B, xp_rad, yp_rad, charge, ds_m, dW_ref, beta, gamma, mass_MeV,
+                  w_start) -> None:
+        """The kick of a drift-kick-drift slice at small angles: a map without a static magnetic field, a linear
+        probe, or the setting ``momentum`` off."""
+        Ex_tot, Ey_tot, Ez_tot = E
+        Bx_tot, By_tot, Bz_tot = B
+        each = momentum.enabled()
         # ---- Full kick (energy + damping + transverse Lorentz) ---------
         dW_i = charge * Ez_tot * ds_m
         if each:
@@ -1069,20 +1122,6 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
                                     + factor_B * (Bx_tot - xp_rad * Bz_tot))
                 beam.particles[alive, 1] += dxp_rad * 1e3
                 beam.particles[alive, 3] += dyp_rad * 1e3
-
-        # ---- Second half-drift: x, y, dphi (using post-kick momenta) ---
-        if each:
-            # the second half: post-kick energy and slopes, against the reference at the step's start (where this
-            # step takes the reference's beta, gamma: the first order is the linear slip's)
-            if ref.wavelength > 0:
-                xp_f, yp_f = beam.particles[alive, 1], beam.particles[alive, 3]
-                beam.particles[alive, 4] += momentum.phase_slip_deg(
-                    momentum.at_energy(ref.species, w_start, ref.wavelength), beam.particles[alive, 5],
-                    ds * 0.5, (xp_f * xp_f + yp_f * yp_f) * 1e-6)
-        elif ref.wavelength > 0 and beta > 0 and gamma > 0:
-            beam.particles[alive, 4] += slip_half * beam.particles[alive, 5]
-        beam.particles[alive, 0] += beam.particles[alive, 1] * ds_half_m
-        beam.particles[alive, 2] += beam.particles[alive, 3] * ds_half_m
 
     # ------------------------------------------------------------------
     #  Exact backward step (algebraic inverse of track_rk4)
@@ -1151,7 +1190,8 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         magnetic channel turns the POST-damp angles exactly
         (``field_map.bz_turn``; DKD: half kick, rotation, half kick): the
         undo takes the kick off, rotates back with the transpose, then
-        divides out damp.
+        divides out damp.  The exact kick of such a map
+        (``field_map.exact_kick``, ``exact_kick_mid``) has its own inverse.
         """
         if self.integrator_kind == "dkd":
             self._untrack_dkd(beam, ds, ref_entry, step_idx,
@@ -1219,6 +1259,12 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         phi_total_rad = phi_sync_rad + dphi_deg * (np.pi / 180.0)
         Ex_tot, Ey_tot, Ez_tot, Bx_tot, By_tot, Bz_tot = \
             self._accumulate_fields(xs, ys, z_pos, phi_total_rad)
+        if has_static_b(self.field_data.channels) and exact_static_b(beam):
+            exact_unslice(beam, alive, (Ex_tot, Ey_tot, Ez_tot), (Bx_tot, By_tot, Bz_tot), ds, ref_entry, dW_ref,
+                          self.name)
+            if step_idx == 0 and freq_ratio is not None and freq_ratio != 1.0:
+                beam.particles[alive, 4] /= freq_ratio
+            return
         dW_i = charge * Ez_tot * ds_m
         if each:
             # the forward took each particle's beta, gamma at the step's start: its offset before the energy kick
@@ -1313,6 +1359,23 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
         phi_total_rad = phi_sync_rad + dphi_deg * (np.pi / 180.0)
         Ex_tot, Ey_tot, Ez_tot, Bx_tot, By_tot, Bz_tot = \
             self._accumulate_fields(xs, ys, z_pos, phi_total_rad)
+        if has_static_b(self.field_data.channels) and exact_static_b(beam):
+            # the forward kick with every sign turned, then the first half-drift
+            P = beam.particles
+            xp, yp, off = exact_kick_mid(
+                P[alive, 1], P[alive, 3], P[alive, 5] + dW_ref, (-Ex_tot, -Ey_tot, -Ez_tot),
+                (-Bx_tot, -By_tot, -Bz_tot), charge, ds_m, mass_MeV, ref_entry.w_kin)
+            P[alive, 1], P[alive, 3], P[alive, 5] = xp, yp, off
+            P[alive, 0] -= xp * ds_half_m
+            P[alive, 2] -= yp * ds_half_m
+            if wavelength > 0:
+                P[alive, 4] -= momentum.phase_slip_deg(
+                    momentum.at_energy(ref_entry.species, ref_entry.w_kin, wavelength), off, ds * 0.5,
+                    (xp * xp + yp * yp) * 1e-6)
+            if step_idx == 0 and freq_ratio is not None and freq_ratio != 1.0:
+                P[alive, 4] /= freq_ratio
+            lose_turned_back(beam, alive, self.name, -ds_half_m, ref_entry)
+            return
         dW_i = charge * Ez_tot * ds_m
         if each:
             # the forward took each particle's beta, gamma at the step's start: its offset before the energy kick
@@ -1549,6 +1612,7 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
 
         ref_c = ref.copy()
         beam  = Beam(ref=ref_c, n_particles=P.shape[0], current=0.0)
+        beam.linear_probe = True       # a linear matrix: the small-angle step (exact_static_b)
         beam.particles[:, :] = P
         self._step_idx = 0
         for _ in range(n):
@@ -1615,6 +1679,7 @@ class FieldMap3D(FieldMapBase, Misalignment, FieldError):
             # numerical_jacobian_batched for why this is bit-identical
             ref_copy = ref.copy()
             b = Beam(ref=ref_copy, n_particles=P.shape[0], current=0.0)
+            b.linear_probe = True      # a linear matrix: the small-angle step (exact_static_b)
             b.particles[:, :] = P
             self._restore_z_cursor_state(saved)
             for _ in range(n_sub):

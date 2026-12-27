@@ -48,7 +48,12 @@ rotation (the Cayley/Boris form described on the
 [FieldMap](07_fieldmap.md) page) instead of the explicit first-order
 kick; KD rotates and then adds the E and B_⊥ kicks, DKD applies half
 of those kicks, the rotation and the other half, so it stays second
-order.  RF maps keep the explicit kick, bit for bit.
+order.  With each particle's own momentum (the default) the rotation and
+the B_⊥ kick act on p_x/p and p_y/p, and an electric field in the same map
+on p_z, p_x, p_y and the energy, which makes the slice the exact equation of
+motion, for any angle
+([FieldMap](07_fieldmap.md#tracking-through-a-fieldmap)).  Maps without a
+static magnetic field keep the explicit kick, bit for bit.
 
 ### When to prefer FieldMap3D
 

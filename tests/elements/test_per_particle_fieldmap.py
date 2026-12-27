@@ -66,7 +66,8 @@ def _run(fm, b, n):
 def _error(species, w, G, L_mm, n, flag):
     with momentum.setting(flag):
         b = _beam(species, w)
-        P0 = b.particles.copy()
+        b.particles[:, :4] *= 0.01          # the thick lens is the limit of small slopes: their squares are left out of it
+        P0 = b.particles.copy()             # (field_map.static_b_step has them; tests/elements/test_static_map_exact_slopes.py)
         _run(_quad_map(G, L_mm, n), b, n)
     want = _closed_form(species, w, P0, G, L_mm * 1e-3)
     kick = np.abs(want[:, [1, 3]] - P0[:, [1, 3]]).max()
@@ -87,19 +88,21 @@ def test_gradient_map_focuses_each_particle_by_its_own_momentum(species, w):
 
 
 def test_gradient_map_setting_off_is_the_old_step():
-    """With the setting off a static map's step is the reference's, as before (one value of beta gamma for all)."""
+    """With the setting off a static map's step is the reference's, as before (one value of beta gamma for all, and the
+    small-angle form of the equation of motion)."""
     species, w = ELECTRON, 50.0
     with momentum.setting(False):
         b = _beam(species, w)
         b2 = _beam(species, w)
-        b2.particles[:, 5] = 0.0                      # every particle at the reference energy
-        b.particles[:, 5] = 0.0
+        for q in (b, b2):
+            q.particles[:, 5] = 0.0                   # every particle at the reference energy
+            q.particles[:, :4] *= 1e-3                # and at small slopes, where the exact equation is the old one
         _run(_quad_map(6.0, 150.0, 300), b, 300)
     with momentum.setting(True):
         _run(_quad_map(6.0, 150.0, 300), b2, 300)
     # at the reference energy the two pushes agree to rounding (the phase differs by the longer path of a sloped
     # particle, which only the per-particle push counts)
-    np.testing.assert_allclose(b2.particles[:, :4], b.particles[:, :4], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(b2.particles[:, :4], b.particles[:, :4], rtol=1e-9, atol=1e-15)
 
 
 # --- the damping of the slopes in an accelerating map ----------------------------------------------------------

@@ -864,9 +864,9 @@ def momentum_parent() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(add_help=False)
     p.add_argument("--one-matrix", action="store_true", dest="one_matrix",
                    help="push every particle through magnets and field maps with the reference particle's "
-                        "matrix and beta, gamma, as HELIX did before the per-particle push (default: each "
-                        "particle's own momentum, as TraceWin; a project's per_particle_momentum: false does "
-                        "the same)")
+                        "matrix and beta, gamma, and static magnetic maps in the small-angle form, as HELIX "
+                        "did before the per-particle push (default: each particle's own momentum, as TraceWin; "
+                        "a project's per_particle_momentum: false does the same)")
     return p
 
 
@@ -889,6 +889,54 @@ def momentum_for(conv) -> bool:
         from linac_gen.core import momentum
         return momentum.enabled()
     return _as_bool(value)
+
+
+def static_map_slopes_of(results_h5) -> str | None:
+    """The equation of motion a multiparticle results file's particles had in static magnetic field maps (its
+    ``provenance``): "exact" in the slopes or "small-angle" (--one-matrix, and HELIX up to 1.26.2, whose files do
+    not name it); None: the file does not say which HELIX wrote it."""
+    import h5py
+    with h5py.File(results_h5, "r") as f:
+        says = f["provenance"].attrs if "provenance" in f else {}
+        return str(says.get("static_map_slopes", "small-angle")) if "linac_gen_version" in says else None
+
+
+def mixed_static_map_slopes(what: str, input_path, results, *, conv=None, more: bool = False) -> tuple | None:
+    """(what to say, the names of the results that are not like the others) when the finished multiparticle results of
+    ``what`` (a study, a campaign) have not all the same equation of motion in static magnetic field maps
+    (:func:`static_map_slopes_of`), or, with ``more`` runs about to be made, not the one those will have (``conv``: the
+    project's convergence settings); None when they agree or the lattice of ``input_path`` has no such map.
+    ``results``: (name, results file) pairs."""
+    made: dict = {}
+    for name, path in results:
+        try:
+            slopes = static_map_slopes_of(path)
+        except OSError:                              # not readable: it says nothing
+            continue
+        if slopes is not None:
+            made.setdefault(slopes, []).append(str(name))
+    now = ("exact" if momentum_for(conv) else "small-angle") if more else None
+    if len(set(made) | ({now} if now else set())) < 2 or not made or not _has_static_magnetic_map(input_path):
+        return None
+    odd = [q for q in made if q != now] if now else ["small-angle"]
+    names = [name for q in odd for name in made[q]]
+    listed = ", ".join(names[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")
+    return (f"{what}: {len(names)} of its finished multiparticle runs took the static magnetic field maps with the "
+            f"{odd[0]} equation of motion ({listed}), {'the runs to be made take' if now else 'the others took'} the "
+            f"{now or 'exact'} one: they do not belong together.  (Small angles: HELIX up to 1.26.2, and "
+            "--one-matrix.)"), names
+
+
+def _has_static_magnetic_map(input_path) -> bool:
+    """Whether the lattice has a straight field map, alone or in a cluster, with a static magnetic field."""
+    from linac_gen.elements.field_map import has_static_b
+    from linac_gen.elements.superposed_field_map import SuperposedFieldMap
+    for el in load_input(input_path)[0].elements:
+        fd = getattr(el, "field_data", None)
+        if (el._static_b if isinstance(el, SuperposedFieldMap)
+                else fd is not None and has_static_b(getattr(fd, "channels", ()))):
+            return True
+    return False
 
 
 def apply_momentum_setting(conv) -> None:

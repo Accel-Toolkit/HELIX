@@ -146,6 +146,12 @@ where `q` is in units of the elementary charge, `mc²` is the rest energy
 in MeV, and the constant `299.792458 = c × 10⁻⁶` converts `B[T]` to
 `MV/m`-equivalent units.
 
+This is the small-angle form.  RF maps take it, and so does every map with
+`--one-matrix`.  In a map with a static magnetic channel a multiparticle
+run with each particle's own momentum (the default) follows the exact
+equation of motion, squares of the slopes included: see *Large angles in
+static magnetic maps* in the manual (Concepts → Tracking modes).
+
 ---
 
 ## `FIELD_MAP_PATH` global directive

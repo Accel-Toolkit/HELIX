@@ -73,10 +73,10 @@ project file as the baseline, and vary only what changes from the shell.
 | **Convergence / PIC** | step density, grid, kernel, backend | `--nx 64` · `--step1 100` · `--sc green_kind=point` (the single-push drift option and the RFQ solver come from the project file's `drift_single_push` and `rfq_solver` keys) |
 
 Every linac subcommand (all but `ring`) also takes `--one-matrix`: magnets and field maps push every particle
-with the reference particle's matrix (and β, γ), as HELIX did before each particle got its own momentum; it
-reproduces earlier results bit for bit and wins over a project's `per_particle_momentum` key (see *Tracking
-modes → Each particle's own momentum*).  Scan workers inherit the choice; in a batch each job runs with its own
-project's push.
+with the reference particle's matrix (and β, γ), and static magnetic maps in the small-angle form, as HELIX did
+before each particle got its own momentum; it reproduces earlier results bit for bit and wins over a project's
+`per_particle_momentum` key (see *Tracking modes → Each particle's own momentum*).  Scan workers inherit the choice;
+in a batch each job runs with its own project's push.
 
 An **element selector** is `NAME.attr` (the element whose `.name` is
 `NAME`) or `@N.attr` (the N-th element, 1-based, over `lattice.elements`);

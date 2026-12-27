@@ -138,6 +138,20 @@ class StudyManager:
                     "spec.")
         return mgr
 
+    def _mixed_static_map_slopes(self, *, more: bool = False) -> str | None:
+        """What to say when finished multiparticle runs had another equation of motion in static magnetic field maps
+        than the other ones, or than the runs about to be made (``more``), else None
+        (``cli.common.mixed_static_map_slopes``)."""
+        if self.spec.mode != "mp":                   # an envelope has linear matrices in either case
+            return None
+        from linac_gen.cli.common import mixed_static_map_slopes
+        from linac_gen.io.project import load_project
+        conv = load_project(self._input_path).convergence if self._input_path.suffix.lower() == ".lgproj" else None
+        files = [(_run_dirname(r), self._run_dir(r) / "results.h5") for r in self.plan() if self._is_complete(r)]
+        found = mixed_static_map_slopes("the study", self._input_path, [f for f in files if f[1].exists()], conv=conv,
+                                        more=more)
+        return found[0] if found else None
+
     def _resolve_input(self) -> Path:
         p = Path(self.spec.input)
         if not p.is_absolute():
@@ -319,6 +333,11 @@ class StudyManager:
         if not todo:
             return self.summarize()
 
+        mixed = self._mixed_static_map_slopes(more=True)
+        if mixed:
+            raise RuntimeError(f"{mixed}  Force every run, or finish the study with the HELIX and the options that "
+                               "began it.")
+
         points = [self._point_for(r) for r in todo]
         elapsed_q: deque = deque(maxlen=10)
         counters = {"done": already, "failed": 0}
@@ -380,6 +399,10 @@ class StudyManager:
     # summary (derived view, rebuilt from status.json facts)
     # ------------------------------------------------------------------
     def summarize(self) -> Path:
+        mixed = self._mixed_static_map_slopes()
+        if mixed:
+            import warnings
+            warnings.warn(mixed, stacklevel=2)
         self.summary_dir.mkdir(exist_ok=True)
         out = self.summary_dir / "summary.csv"
         param_cols = [p.selector for p in self.spec.parameters]

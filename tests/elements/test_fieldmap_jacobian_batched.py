@@ -85,6 +85,7 @@ def _single_full(el, ref, n, ds, probes, per_probe_setup, per_probe_teardown=Non
     ys = []
     for p in probes:
         b = Beam(ref=ref.copy(), n_particles=1, current=0.0)
+        b.linear_probe = True           # as the element marks its own probes: a linear matrix
         b.particles[0, :] = p
         per_probe_setup(el)
         for _ in range(n):
@@ -139,6 +140,7 @@ def test_fitted_matrix_batched_equals_single(ename, rn, integ, fused, _numerics)
     assert len(c.beams) == 1, "the probes must share one Beam"
     beam = c.beams[0]
     assert not beam.lost.any()
+    assert beam.linear_probe
     is_3d = isinstance(el, FieldMap3D)
     assert beam.particles.shape[0] == (13 if is_3d else 12)
     state_batched = _state(el)
@@ -197,6 +199,7 @@ def test_fitted_matrix_slice_batched_equals_single(ename, rn, integ, fused, frac
     n_sub = c.calls
     assert len(c.beams) == 1 and c.beams[0].particles.shape[0] == 12
     assert not c.beams[0].lost.any()
+    assert c.beams[0].linear_probe
     state_batched = _state(el)
 
     # the pre-change construction: one Beam per probe, cursor reset per probe
@@ -213,6 +216,7 @@ def test_fitted_matrix_slice_batched_equals_single(ename, rn, integ, fused, frac
     ys = []
     for p in _probes_default():
         b = Beam(ref=ref.copy(), n_particles=1, current=0.0)
+        b.linear_probe = True           # as the element marks its own probes: a linear matrix
         b.particles[0, :] = p
         setup(el_s)
         for _ in range(n_sub):

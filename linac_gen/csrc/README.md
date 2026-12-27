@@ -51,6 +51,11 @@ lost, out-of-box and NaN particles, 1 against 3 threads).  For macOS
 threading add `-Xpreprocessor -fopenmp -I"$(brew --prefix libomp)/include"`
 as for `_tsc_kernels` below; `_openmp_enabled` reports the build.  Kill
 switch: `LINAC_GEN_FIELDMAP_STEP=0` (the numpy step; the sampler stays).
+With `exact=True` both steps push a map with a static magnetic field by
+the whole Lorentz force (`field_map.exact_kick`, bit for bit; square roots
+and divisions only) and return the number of particles the field turned
+back or stopped, which Python records as lost; `exact_kick` on the module
+says that it can (`tests/elements/test_static_map_exact_slopes.py`).
 
 `fm1d_step` is the particle part of one `FieldMap.track_rk4` slice for maps
 whose every channel is 1-D on axis (geometry 1).  It follows that numpy
@@ -63,7 +68,10 @@ of the map and of `np.gradient` of it); the kernel adds the channels in
 the map's order from +0.0, forms `Fr = (-0.5 * r) * dFz/dz` and
 `Fr * (x / safe_r)` with numpy's two comparisons (`r > 1e-12` for
 `safe_r`, `r < 1e-12` for the zeroed field), then applies the energy
-kick, damping, slip, Lorentz kick and drift.  Particles are independent,
+kick, damping, slip, Lorentz kick and drift.  A channel is a tuple of
+five entries, or six: the sixth is the factor of r² in `Fz` that an
+electric channel gets beside a static magnetic one (`FieldMap._ez_r2`,
+computed in Python).  Particles are independent,
 so it is threaded over them, on about sqrt(n / 1500) threads
 (`helix::team_for`, `team_particles`: a thread costs a fixed time to start
 in every region, so the best team grows as the square root of the work;

@@ -20,12 +20,19 @@ more below the old code and 3x or more above the new):
     per particle |change of x y' - y x'| 0.096 mm mrad (old), 7.6e-7 (new,
     1-D map and cluster), 4.6e-4 (new, 3-D grid: its trilinear field is not
     exactly divergence free).
+Since 2026-12-26 the push with each particle's own momentum follows the exact
+equation of motion (field_map.static_b_step).  What a solenoid keeps is then
+(x p_y - y p_x) / p, for any angle: it changes by 2.6e-6 mm mrad here (1-D
+map, cluster), x y' - y x' by 3.2e-4 mm mrad; for 30 keV H- the first changes
+by 6e-6 of itself, the second by 2e-4 of itself.  The one-matrix push has the
+small-angle equation and keeps x y' - y x' as before.
 """
 import warnings
 
 import numpy as np
 import pytest
 
+from linac_gen.core import momentum
 from linac_gen.core.beam import Beam
 from linac_gen.core.lattice import Lattice
 from linac_gen.core.particle import PROTON
@@ -112,6 +119,13 @@ def _walk(path, flat, n_steps, monkeypatch):
     return p0, b.particles.copy()
 
 
+def _ang_mom(p, each):
+    """What a solenoid gives back to each particle (Busch's theorem), mm mrad: (x p_y - y p_x) / p; with the
+    small-angle equation of the one-matrix push (each = False) x y' - y x'."""
+    w = np.sqrt(1.0 + (p[:, 1] * 1e-3) ** 2 + (p[:, 3] * 1e-3) ** 2) if each else 1.0
+    return (p[:, 0] * p[:, 3] - p[:, 2] * p[:, 1]) / w
+
+
 # ---------------------------------------------------------------------------
 def test_bz_turn_is_an_exact_rotation():
     th = np.concatenate([np.linspace(-0.5, 0.5, 2001), [1e-12, -3e-9, 2.0, -7.0]])
@@ -138,19 +152,20 @@ def test_uniform_bz_keeps_the_length_of_the_angles(path, monkeypatch):
     assert np.max(np.abs(r1 / r0 - 1.0)) < 1e-12          # old explicit kick: 4.8e-3
 
 
+@pytest.mark.parametrize("each", [True, False], ids=["own_momentum", "one_matrix"])
 @pytest.mark.parametrize("path", PATHS)
-def test_busch_through_a_complete_solenoid(path, monkeypatch):
-    """B_z = 0 at both ends and div B = 0: each particle's x y' - y x' comes
-    back (Busch's theorem) up to the step and the field model."""
-    p0, p1 = _walk(path, False, 300, monkeypatch)
-    l0 = p0[:, 0] * p0[:, 3] - p0[:, 2] * p0[:, 1]
-    l1 = p1[:, 0] * p1[:, 3] - p1[:, 2] * p1[:, 1]
+def test_busch_through_a_complete_solenoid(path, each, monkeypatch):
+    """B_z = 0 at both ends and div B = 0: each particle's angular momentum
+    comes back (Busch's theorem) up to the step and the field model."""
+    with momentum.setting(each):
+        p0, p1 = _walk(path, False, 300, monkeypatch)
     tol = 2e-3 if path.startswith("fm3d") else 1e-5     # old explicit kick: 0.096 everywhere
-    assert np.max(np.abs(l1 - l0)) < tol
+    assert np.max(np.abs(_ang_mom(p1, each) - _ang_mom(p0, each))) < tol
 
 
+@pytest.mark.parametrize("each", [True, False], ids=["own_momentum", "one_matrix"])
 @pytest.mark.parametrize("path", ["fm1d", "fm3d_kd", "cluster"])
-def test_busch_holds_for_h_minus_too(path, monkeypatch):
+def test_busch_holds_for_h_minus_too(path, each, monkeypatch):
     """the turn changes sign with the charge (H-, 30 keV as in a LEBT, 0.27 T peak)"""
     from linac_gen.core.particle import H_MINUS
     if path == "fm1d":
@@ -166,11 +181,14 @@ def test_busch_holds_for_h_minus_too(path, monkeypatch):
     for j, s in enumerate([2.0, 10.0, 2.0, 10.0]):
         b.particles[:, j] = rng.normal(0.0, s, 400)
     p0 = b.particles.copy()
-    for _ in range(300):
-        el.track_rk4(b, L / 300)
-    l0 = p0[:, 0] * p0[:, 3] - p0[:, 2] * p0[:, 1]
-    l1 = b.particles[:, 0] * b.particles[:, 3] - b.particles[:, 2] * b.particles[:, 1]
-    assert np.max(np.abs(l1 - l0)) < (2e-3 if path == "fm3d_kd" else 1e-4) * np.max(np.abs(l0))
+    with momentum.setting(each):
+        for _ in range(300):
+            el.track_rk4(b, L / 300)
+    change = {q: np.max(np.abs(_ang_mom(b.particles, q) - _ang_mom(p0, q))) / np.max(np.abs(_ang_mom(p0, q)))
+              for q in (True, False)}
+    assert change[each] < (2e-3 if path == "fm3d_kd" else 2e-5)
+    if path != "fm3d_kd":                              # the angles are large enough to tell the two equations apart
+        assert change[not each] > 1e-4
 
 
 @pytest.mark.parametrize("path", ["fm1d", "fm3d_kd"])

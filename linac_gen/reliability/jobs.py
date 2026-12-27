@@ -184,6 +184,17 @@ def import_results(job_dir, campaign, *, allow_partial: bool = False) -> dict:
             skipped.append(exp["id"])
             continue
         to_copy.append((it, src_status))
+    # one equation of motion in static magnetic maps for the job's multiparticle results and those the campaign has
+    # already
+    from linac_gen.cli.common import mixed_static_map_slopes
+    took = {it["id"] for it, _src in to_copy}
+    files = [(it["id"], (remote if it["id"] in took else campaign).item_dir(it) / "results.h5")
+             for items in plan.values() for it in items if campaign._is_multiparticle(it)
+             and (it["id"] in took or campaign._is_complete(it))]
+    mixed = took and mixed_static_map_slopes("the campaign with this job", campaign.input_path,
+                                             [f for f in files if f[1].exists()])
+    if mixed:
+        bad.append(f"{mixed[0]}  Run the job with the HELIX and the options that made the campaign's own runs.")
     # validate everything first: a refused import copies nothing
     if bad:
         raise RuntimeError("job results refused:\n  - " + "\n  - ".join(bad))

@@ -235,6 +235,7 @@ py::array_t<double> interp3_multi(
 //            x' = (c*x' + s*y') + charge * (fE*Ex - fB*By) * 1e3,
 //            y' = (-s*x' + c*y') + charge * (fE*Ey + fB*Bx) * 1e3
 //                                       (x', y' after the damping)
+//   turn and exact: exact_kick below for the energy, the damping and the kick
 //   drift    x = x + x' * ds_m;  y = y + y' * ds_m
 // The phasors (cos / sin of each particle's phase) come in from numpy, so
 // no transcendental function is evaluated here.  Built without FP
@@ -260,13 +261,107 @@ static inline void own_factors(double w_ref, double off, double mass, double ds_
     fB = (ds_m * c_light) / ((gam * bet) * mass);
 }
 
-void kd_step(py::array particles, py::array idx_in,
+// gamma and (beta gamma)^2 of a particle of kinetic energy w_ref + off, at or below zero w_ref's (field_map._gamma_bg2)
+static inline void gamma_bg2(double w_ref, double off, double mass, double& gam, double& bg2) {
+    double g1 = (w_ref + off) / mass;
+    if (!(g1 > 0.0)) g1 = w_ref / mass;
+    gam = 1.0 + g1;
+    bg2 = g1 * (gam + 1.0);
+}
+
+// The kick of one slice of a map with a static magnetic field, from the whole Lorentz force: field_map.exact_kick, the
+// same expressions in the same order, on the slopes p[1], p[3] (mrad) and the energy offset p[5] (MeV).
+//   axial_kick     the energy grows by dW, p_x and p_y stay, p_z^2 takes up the change of p^2
+//   static_b_step  u = p_x / p, v = p_y / p turn by theta * w (w = p / p_z), then u loses gy and v gains gx (written as
+//                  differences, so that a compiler cannot turn the sign of a NaN and the bits stay numpy's); p_z / p =
+//                  sqrt(1 - u^2 - v^2) is kept at 1e-3 or more (field_map._PZ2_MIN)
+//   electric_kick  the transverse electric field leaves p_z alone and does work: a hyperbolic turn of the total energy
+//                  and the momentum along the field
+// Returns 1 for a particle turned to 90 degrees or back, or stopped (its slope is at the limit, field_map._TURNED_BACK;
+// the caller records it as lost), else 0.
+static inline long exact_kick(double* p, double charge, double ds_m, double mass, double c_light,
+                              double w_start, double dW_ref, double Ex, double Ey, double Ez,
+                              double Bx, double By, double Bz) {
+    const double w_end = w_start + dW_ref;
+    const double dW = (charge * Ez) * ds_m;
+    if (dW != 0.0) {                                                        // axial_kick
+        const double a = p[1] * 1e-3, b = p[3] * 1e-3;
+        const double t = a * a + b * b;
+        if (t < 0.999e6) {
+            double gam, bg2;
+            gamma_bg2(w_start, p[5], mass, gam, bg2);
+            const double e = dW / mass;
+            const double q = 1.0 + ((e * (2.0 * gam + e)) * (1.0 + t)) / bg2;
+            if (q < 1e-6 || gam + e <= 1.0) {                               // stopped
+                p[1] = 1e6;
+                p[3] = 0.0;
+                p[5] = p[5] + (0.0 - dW_ref);
+                return 1;
+            }
+            const double f = 1.0 / std::sqrt(q);
+            p[1] = p[1] * f;
+            p[3] = p[3] * f;
+        }
+    }
+    p[5] = p[5] + (dW - dW_ref);
+    {                                                                       // static_b_step
+        double d0, e0, fb;
+        own_factors(w_end, p[5], mass, ds_m, c_light, d0, e0, fb);
+        const double theta = charge * (fb * Bz), gx = charge * (fb * Bx), gy = charge * (fb * By);
+        const double a = p[1] * 1e-3, b = p[3] * 1e-3;
+        const double w = std::sqrt((1.0 + a * a) + b * b);
+        const double u = a / w, v = b / w;
+        const double t = 0.5 * (theta * w);
+        const double tt = t * t;
+        const double den = 1.0 + tt;
+        const double c = (1.0 - tt) / den;
+        const double s = (2.0 * t) / den;
+        const double u1 = (c * u + s * v) - gy;
+        const double v1 = (c * v - s * u) + gx;
+        double q = (1.0 - u1 * u1) - v1 * v1;
+        if (q < 1e-6) q = 1e-6;             // a NaN stays one, as in np.maximum
+        const double r = std::sqrt(q);
+        p[1] = (u1 / r) * 1e3;
+        p[3] = (v1 / r) * 1e3;
+    }
+    const double ex = (charge * Ex) * ds_m, ey = (charge * Ey) * ds_m;
+    if (ex != 0.0 || ey != 0.0) {                                           // electric_kick
+        const double a = p[1] * 1e-3, b = p[3] * 1e-3;
+        const double t = a * a + b * b;
+        if (t < 0.999e6) {
+            double gam, bg2;
+            gamma_bg2(w_end, p[5], mass, gam, bg2);
+            const double pz = std::sqrt(bg2 / (1.0 + t));
+            double kx = ex / (mass * pz), ky = ey / (mass * pz);
+            double h = kx * kx + ky * ky;
+            const double f = (1.0 + h / 60.0) / (1.0 + h / 10.0);           // 2 tanh(k dz / 2) / (k dz)
+            kx = kx * f;
+            ky = ky * f;
+            const double g = a * kx + b * ky;
+            h = kx * kx + ky * ky;
+            const double den = 1.0 - 0.25 * h;
+            if (den <= 0.0) {
+                p[1] = 1e6;
+                p[3] = 0.0;
+            } else {
+                const double s = (0.5 * g + gam / pz) / den;
+                p[1] = p[1] + (kx * s) * 1e3;
+                p[3] = p[3] + (ky * s) * 1e3;
+                p[5] = p[5] + mass * ((pz * g + (0.5 * h) * gam) / den);
+            }
+        }
+    }
+    return (p[1] * p[1] + p[3] * p[3]) * 1e-6 >= 0.999e6 ? 1 : 0;
+}
+
+// Returns the number of particles a static magnetic map turned back (exact), else 0.
+long kd_step(py::array particles, py::array idx_in,
              double z_pos, py::list channels,
              double charge, double ds_m, double dW_ref,
              bool do_damp, double damp_denom,
              bool do_slip, double slip,
              bool do_kick, double factor_E, double factor_B,
-             bool turn, bool each, double mass, double w_ref, double c_light)
+             bool turn, bool each, double mass, double w_ref, double c_light, bool exact)
 {
     if (particles.ndim() != 2 || particles.shape(1) != 6
         || !py::isinstance<py::array_t<double>>(particles)
@@ -347,6 +442,7 @@ void kd_step(py::array particles, py::array idx_in,
                 "particle indices must be strictly increasing");
     }
 
+    long turned = 0;       // an atomic count, not an OpenMP reduction: that costs every call 60 us, more than twelve probes
     py::gil_scoped_release release;
 
 #ifdef _OPENMP
@@ -371,6 +467,17 @@ void kd_step(py::array particles, py::array idx_in,
             const double sz = (Fz * c.amp) * ph;
             if (c.electric) { Ex = Ex + sx; Ey = Ey + sy; Ez = Ez + sz; }
             else            { Bx = Bx + sx; By = By + sy; Bz = Bz + sz; }
+        }
+        if (turn && exact) {                // w_ref: the reference at the step's start
+            if (exact_kick(p, charge, ds_m, mass, c_light, w_ref, dW_ref, Ex, Ey, Ez, Bx, By, Bz)) {
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
+                ++turned;
+            }
+            p[0] = p[0] + p[1] * ds_m;
+            p[2] = p[2] + p[3] * ds_m;
+            continue;
         }
         const double dW = (charge * Ez) * ds_m;
         // each particle's own beta, gamma at the step's start (its offset before the energy kick), where the
@@ -412,6 +519,7 @@ void kd_step(py::array particles, py::array idx_in,
         p[0] = p[0] + p[1] * ds_m;
         p[2] = p[2] + p[3] * ds_m;
     }
+    return turned;
 }
 
 // The particle part of one FieldMap.track_rk4 slice for maps whose every
@@ -421,7 +529,8 @@ void kd_step(py::array particles, py::array idx_in,
 // caller (ref.beta ** 2 * ref.gamma * mass, computed in Python), and the
 // Lorentz kick reads x' and y' AFTER the damping.  Per channel (in the
 // caller's order): (scale, electric, phasor or None, Fz on axis, dFz/dz on
-// axis); the paraxial field is Fr = (-0.5 * r) * dFz/dz, decomposed as
+// axis), an electric one beside a static magnetic field (exact) also the
+// factor of r^2 in Fz (FieldMap._ez_r2); the paraxial field is Fr = (-0.5 * r) * dFz/dz, decomposed as
 // Fr * (x / safe_r) with safe_r = r if r > 1e-12 else 1, and set to +0.0
 // where r < 1e-12 (numpy's two comparisons, kept apart).  r = hypot(x, y)
 // comes from numpy (rs), as do the phasors; the accumulators start at +0.0
@@ -429,12 +538,13 @@ void kd_step(py::array particles, py::array idx_in,
 // independent (disjoint rows), so the result does not depend on the thread
 // count; every thread computes in the caller's floating-point environment.
 // The team grows as the square root of the particle count (helix::team_for).
-void fm1d_step(py::array particles, py::array idx_in, py::array rs_in,
+// Returns the number of particles a static magnetic map turned back (exact).
+long fm1d_step(py::array particles, py::array idx_in, py::array rs_in,
                py::list channels, double charge, double ds_m, double dW_ref,
                bool do_damp, double damp_denom, bool do_slip, double slip,
                bool do_kick, double factor_E, double factor_B,
                double team_particles, bool turn, bool each, double mass,
-               double w_ref, double c_light, double w_damp) {
+               double w_ref, double c_light, double w_damp, bool exact) {
     if (particles.ndim() != 2 || particles.shape(1) != 6
         || !py::isinstance<py::array_t<double>>(particles)
         || !(particles.flags() & py::array::c_style)
@@ -457,6 +567,7 @@ void fm1d_step(py::array particles, py::array idx_in, py::array rs_in,
 
     struct Chan1 {
         double scale; bool electric; const double* phasor; double fz, dfz;
+        bool r2; double fz2;
     };
     std::vector<Chan1> chans;
     std::vector<py::object> keep;      // holds converted arrays alive
@@ -464,8 +575,8 @@ void fm1d_step(py::array particles, py::array idx_in, py::array rs_in,
         if (!py::isinstance<py::tuple>(item))
             throw std::invalid_argument("each channel must be a tuple");
         py::tuple t = py::reinterpret_borrow<py::tuple>(item);
-        if (t.size() != 5)
-            throw std::invalid_argument("channel tuple needs 5 entries");
+        if (t.size() != 5 && t.size() != 6)
+            throw std::invalid_argument("channel tuple needs 5 or 6 entries");
         Chan1 c;
         c.scale = t[0].cast<double>();
         c.electric = t[1].cast<bool>();
@@ -479,6 +590,8 @@ void fm1d_step(py::array particles, py::array idx_in, py::array rs_in,
         }
         c.fz = t[3].cast<double>();
         c.dfz = t[4].cast<double>();
+        c.r2 = t.size() == 6;
+        c.fz2 = c.r2 ? t[5].cast<double>() : 0.0;
         chans.push_back(c);
     }
     for (long k = 0; k < n; ++k) {
@@ -495,6 +608,7 @@ void fm1d_step(py::array particles, py::array idx_in, py::array rs_in,
     // particles, 4 at 5k-20k, 8 at 50k-200k); a few particles -- the
     // envelope's twelve probes -- on this thread
     const int team = helix::team_for(static_cast<double>(n), team_particles);
+    long turned = 0;
     py::gil_scoped_release release;
 #ifdef _OPENMP
 #pragma omp parallel num_threads(team) if(team > 1)
@@ -515,13 +629,24 @@ void fm1d_step(py::array particles, py::array idx_in, py::array rs_in,
             double Fx = Fr * (x / safe_r);
             double Fy = Fr * (y / safe_r);
             if (r < 1e-12) { Fx = 0.0; Fy = 0.0; }
-            const double Fz = c.fz;
+            const double Fz = c.r2 ? c.fz + c.fz2 * (r * r) : c.fz;
             const double sp = c.scale * (c.phasor ? c.phasor[k] : 1.0);
             if (c.electric) {
                 Ex = Ex + sp * Fx; Ey = Ey + sp * Fy; Ez = Ez + sp * Fz;
             } else {
                 Bx = Bx + sp * Fx; By = By + sp * Fy; Bz = Bz + sp * Fz;
             }
+        }
+        if (turn && exact) {
+            if (exact_kick(p, charge, ds_m, mass, c_light, w_damp, dW_ref, Ex, Ey, Ez, Bx, By, Bz)) {
+#ifdef _OPENMP
+#pragma omp atomic
+#endif
+                ++turned;
+            }
+            p[0] = p[0] + p[1] * ds_m;
+            p[2] = p[2] + p[3] * ds_m;
+            continue;
         }
         const double dW = (charge * Ez) * ds_m;
         // each particle's own beta, gamma: in the damping at the step's start (w_damp + its offset before the
@@ -567,6 +692,7 @@ void fm1d_step(py::array particles, py::array idx_in, py::array rs_in,
         p[2] = p[2] + p[3] * ds_m;
     }
     }
+    return turned;
 }
 
 // ---------------------------------------------------------------------------
@@ -791,7 +917,7 @@ PYBIND11_MODULE(_fieldmap_kernels, m) {
           py::arg("do_slip"), py::arg("slip"), py::arg("do_kick"),
           py::arg("factor_E"), py::arg("factor_B"), py::arg("turn") = false,
           py::arg("each") = false, py::arg("mass") = 0.0, py::arg("w_ref") = 0.0,
-          py::arg("c_light") = 0.0);
+          py::arg("c_light") = 0.0, py::arg("exact") = false);
     m.def("fm1d_step", &fm1d_step,
           py::arg("particles"), py::arg("idx"), py::arg("rs"),
           py::arg("channels"), py::arg("charge"), py::arg("ds_m"),
@@ -800,7 +926,7 @@ PYBIND11_MODULE(_fieldmap_kernels, m) {
           py::arg("factor_E"), py::arg("factor_B"),
           py::arg("team_particles") = 1500.0, py::arg("turn") = false,
           py::arg("each") = false, py::arg("mass") = 0.0, py::arg("w_ref") = 0.0,
-          py::arg("c_light") = 0.0, py::arg("w_damp") = 0.0);
+          py::arg("c_light") = 0.0, py::arg("w_damp") = 0.0, py::arg("exact") = false);
     m.def("curved_rk4_steps", &curved_rk4_steps,
           py::arg("particles"), py::arg("frames"), py::arg("ds"),
           py::arg("n_steps"), py::arg("packs"), py::arg("kq"),
@@ -812,6 +938,9 @@ PYBIND11_MODULE(_fieldmap_kernels, m) {
     m.attr("each_momentum") = true;
     // fm1d_step takes w_damp= (the 1-D step damps at the step's start)
     m.attr("each_momentum_damp_start") = true;
+    // kd_step / fm1d_step take exact= (the whole Lorentz force in maps with a static magnetic field,
+    // field_map.exact_kick) and return the number of particles turned back or stopped
+    m.attr("exact_kick") = true;
     m.def("set_num_threads", &helix::set_num_threads, py::arg("n"),
           "Threads for this module's OpenMP loops (0 = the OpenMP default)");
     m.def("get_num_threads", &helix::num_threads,

@@ -325,20 +325,23 @@ def _validate(args, lattice, beam_cfg, recorder, beam, end) -> int:
         same = alive & exit_alive
         n_exit = int(exit_alive.sum())
         n_lost = int((exit_alive & ~alive).sum())
+        n_back = int((exit_alive & beam.lost).sum())    # these the walk back has lost already
         p, q = vbeam.particles[same], exit_p[same].copy()
         q[:, 5] += w_given - vbeam.ref.w_kin
         sig_ref = tuple(q[:, c].std() for c in cols) if len(q) else sig_exit_ref
         print(f"[validate] forward closure over [{args.start}, {end}]: "
               f"{n_exit - n_lost} of {n_exit} exit particles survive the "
-              f"re-track (field-map inverse: {args.field_map_mode})")
+              f"{'way back and the ' if n_back else ''}re-track (field-map inverse: {args.field_map_mode})")
     else:
         p, q = vbeam.particles[alive], None
-        sig_ref, n_exit, n_lost = sig_exit_ref, int(alive.sum()), 0
+        sig_ref, n_exit, n_lost, n_back = sig_exit_ref, int(alive.sum()), 0, 0
         print(f"[validate] forward closure over [{args.start}, {end}] "
               f"({n_exit} particles):")
+    where = ("in the re-track" if not n_back else "on the way back" if n_back == n_lost
+             else f"({n_back} on the way back, {n_lost - n_back} in the re-track)")
     if not len(p):
-        print("[validate] FAIL: no particle survives the re-track",
-              file=sys.stderr)
+        print("[validate] FAIL: no particle survives the "
+              f"{'way back' if n_back == n_lost > 0 else 're-track'}", file=sys.stderr)
         return 1
     worst = 0.0
     for name, c, want in zip(names, cols, sig_ref, strict=True):
@@ -360,14 +363,14 @@ def _validate(args, lattice, beam_cfg, recorder, beam, end) -> int:
     why = []
     if lost_frac > 0.05:
         why.append(f"{n_lost} of {n_exit} exit particles "
-                   f"({100.0 * lost_frac:.1f} %) are lost in the re-track")
+                   f"({100.0 * lost_frac:.1f} %) are lost {where}")
     if worst > 0.05:
         why.append(f"worst relative sigma residual {worst:.3e}")
     if why:
         print(f"[validate] FAIL (limit 5 %): {'; '.join(why)} "
               f"(field-map inverse: {args.field_map_mode})", file=sys.stderr)
         return 1
-    lost = f"; {n_lost} of {n_exit} lost in the re-track" if n_lost else ""
+    lost = f"; {n_lost} of {n_exit} lost {where}" if n_lost else ""
     print(f"[validate] OK (worst relative sigma residual {worst:.3e}{lost})")
     return 0
 

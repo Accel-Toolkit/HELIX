@@ -83,6 +83,13 @@ input lattice is SHA-pinned at creation (editing it invalidates the
 study), and the spec must still expand to the recorded run plan
 (editing `study.json` after a partial run is detected).
 
+A multiparticle study of a deck with static magnetic field maps is also
+not continued when its finished runs took these maps with the other
+equation of motion (HELIX up to 1.26.2, or `--one-matrix`; see
+[Tracking modes](../02_concepts/03_tracking_modes.md#large-angles-in-static-magnetic-maps)):
+`--force` makes every run again, or finish it with the version and the
+options that began it.
+
 ## See also
 
 * [CLI: scan](08_cli_scan.md) — flat CSV grid scans without per-run
