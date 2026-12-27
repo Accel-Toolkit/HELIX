@@ -7574,6 +7574,7 @@ class _PhaseSpacePopup(_DesignProbeMixin, _PopupPlot):
         self._left_out_note.setVisible(False)
         top.addWidget(self._left_out_note)
         self._n_left_out = 0
+        self._n_in_one_period = None
         v.addLayout(top)
         # The 2x2 density grid lives in a container widget so the
         # parameters-table toggle can swap the whole block at once.
@@ -7694,16 +7695,23 @@ class _PhaseSpacePopup(_DesignProbeMixin, _PopupPlot):
         # Alive particles the statistics leave out (beam.stats_excluded:
         # the time-domain RFQ solver's unaccelerated ones) are left out
         # here too, so plot, profiles, ellipses and table match the rms
-        # numbers of the run.
+        # numbers of the run.  Inside a time-domain RFQ the statistics
+        # count each particle in the RF period around the bunch; with
+        # "fold φ" switched off the phases are shown as tracked.
         self._n_left_out = 0
+        self._n_in_one_period = None       # not inside a time-domain RFQ
+        fold = getattr(self, "_wrap_phi", None)
+        fold = fold is None or fold.isChecked() or not fold.isEnabled()
         if loc is not None and results is not None:
             try:
                 alive = results.alive_at(loc)            # snapshot at s
                 stat_at = getattr(results, "stat_at", None)
                 if callable(stat_at):
-                    shown = stat_at(loc)
+                    shown = stat_at(loc, one_period=False)
                     self._n_left_out = len(alive) - len(shown)
                     alive = shown
+                    if fold and results.one_period_at(loc):
+                        alive = self._in_one_period(shown, stat_at(loc))
                 ref = None
                 n_total = None
                 try:
@@ -7718,12 +7726,13 @@ class _PhaseSpacePopup(_DesignProbeMixin, _PopupPlot):
         if beam is not None and hasattr(beam, "alive_particles"):
             n_total = getattr(getattr(beam, "particles", None),
                               "shape", (None,))[0]
-            shown = beam.alive_particles
-            if getattr(beam, "stats_excluded", None) is not None:
-                from linac_gen.diagnostics.recorder import stat_particles
-                alive_n = len(shown)
-                shown = stat_particles(beam)
-                self._n_left_out = alive_n - len(shown)
+            # all alive ones when the run marked none
+            from linac_gen.diagnostics.recorder import stat_particles
+            shown = stat_particles(beam, one_period=False)
+            self._n_left_out = len(beam.alive_particles) - len(shown)
+            if fold and getattr(beam, "stats_one_period", False):
+                # a line that ends in a time-domain RFQ
+                shown = self._in_one_period(shown, stat_particles(beam))
             return (shown, getattr(beam, "ref", None), "exit beam", n_total)
         if self._state.beam_config is not None:
             try:
@@ -7735,6 +7744,30 @@ class _PhaseSpacePopup(_DesignProbeMixin, _PopupPlot):
             except Exception:
                 return None, None, "", None
         return None, None, "", None
+
+    def _in_one_period(self, tracked, shown):
+        """``shown``, the particles ``tracked`` in the RF period around the
+        bunch; notes how many of them were in another one than the rest (a
+        run with periodic phases can store the whole bunch a period away)."""
+        k = np.rint((shown[:, 4] - tracked[:, 4]) / 360.0)
+        self._n_in_one_period = int(
+            k.size - max(np.unique(k, return_counts=True)[1], default=0))
+        return shown
+
+    def _folded(self, q):
+        """``(particles, how many were moved)`` by the "fold φ" switch.
+        Inside a time-domain RFQ ``_current_particles_with_ref`` has done it
+        already, as the statistics do, also where the switch is disabled (a
+        run with periodic phases)."""
+        if q is None or not len(q):
+            return q, 0
+        if self._n_in_one_period is not None:
+            return q, self._n_in_one_period
+        fold = getattr(self, "_wrap_phi", None)
+        if fold is None or not fold.isChecked():
+            return q, 0
+        from linac_gen.diagnostics.moments import wrap_phase_column
+        return wrap_phase_column(q)
 
     def _toggle_view(self, checked: bool):
         """Swap the density-panel grid for the beam-parameters table."""
@@ -7762,13 +7795,10 @@ class _PhaseSpacePopup(_DesignProbeMixin, _PopupPlot):
         # with the plot beside it (a train would otherwise show
         # σ_φ = 183° next to a picture of a 4° bunch).  Folded rows are
         # labelled so the number is never mistaken for the raw one.
-        if q is not None and len(q) and getattr(self, "_wrap_phi", None) \
-                is not None and self._wrap_phi.isChecked():
-            from linac_gen.diagnostics.moments import wrap_phase_column
-            q, n_folded = wrap_phase_column(q)
-            if n_folded:
-                loc_label = (f"{loc_label}  [φ folded: {n_folded} "
-                             "particles from adjacent RF buckets]")
+        q, n_folded = self._folded(q)
+        if n_folded:
+            loc_label = (f"{loc_label}  [φ folded: {n_folded} "
+                         "particles from adjacent RF buckets]")
         cfg = self._state.beam_config
         rows = summarize_particles(
             q, ref,
@@ -7812,15 +7842,10 @@ class _PhaseSpacePopup(_DesignProbeMixin, _PopupPlot):
             self._clear_ellipses()
             self._show_left_out()
             return
-        q = particles
         # Fold BEFORE the (z, δ) basis conversion below, otherwise z
-        # would be folded instead of φ.  Same helper as the physics
-        # moments, so plot and parameters table always agree.
-        n_folded = 0
-        if getattr(self, "_wrap_phi", None) is not None \
-                and self._wrap_phi.isChecked():
-            from linac_gen.diagnostics.moments import wrap_phase_column
-            q, n_folded = wrap_phase_column(q)
+        # would be folded instead of φ.  Same helper as the parameters
+        # table, so the two always agree.
+        q, n_folded = self._folded(particles)
         self._wrap_phi.setToolTip(
             self._wrap_phi.toolTip().split("\n\nCurrently")[0]
             + (f"\n\nCurrently folding {n_folded} particles from "
@@ -8069,13 +8094,9 @@ class _PhaseSpacePopup(_DesignProbeMixin, _PopupPlot):
         particles = self._current_particles()
         if particles is None or len(particles) == 0:
             return []
-        q = np.asarray(particles)
         # Same fold as the view, so a Ctrl+S CSV never mixes a folded
         # picture with a raw φ column.
-        if getattr(self, "_wrap_phi", None) is not None \
-                and self._wrap_phi.isChecked():
-            from linac_gen.diagnostics.moments import wrap_phase_column
-            q, _ = wrap_phase_column(q)
+        q, _ = self._folded(np.asarray(particles))
         n = q.shape[0]
         idx = np.arange(n, dtype=float)
         names = ("x_mm", "xprime_mrad", "y_mm", "yprime_mrad",

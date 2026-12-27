@@ -166,6 +166,19 @@ aligned with `s`.  Definition, reference values and the read-back API:
     quadruples at FREQ jumps for the same physical bunch length.
     This is TraceWin's convention.
 
+!!! note "Inside a time-domain RFQ: one RF period"
+    The rows recorded inside an RFQ tracked by the
+    [time-domain solver](../03_elements/20_rfq_time_domain.md#physics)
+    count every particle in the RF period around the bunch.  This concerns
+    σ_φ, ε_z, the longitudinal Twiss parameters, the beam matrix and the
+    eigenemittances, the phase centroid, the φ density map and the
+    longitudinal plane of the action scan.  (In the first cells, where the
+    beam is not bunched yet, the phase centroid has little meaning.)
+    `stat_at(s)` returns the particles of a snapshot that way, `beam_at(s)`
+    as they were tracked.  In
+    HELIX's own results file (`.h5`) such a snapshot carries the attribute
+    `stats_one_rf_period`; its particles are stored as tracked.
+
 !!! warning "continuous_at is True ⇒ longitudinal fields invalid"
     For pre-RFQ (`Beam.continuous=True`), σ_φ, σ_W, ε_z are not
     physical — they're an artefact of imposing a phase coordinate

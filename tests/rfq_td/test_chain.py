@@ -52,8 +52,8 @@ def _write_rfq(tmp_path):
     return deck
 
 
-def _beam(n=600, continuous=True, current=0.0):
-    cfg = BeamConfig(species="proton", energy=0.050, frequency=162.5,
+def _beam(n=600, continuous=True, current=0.0, species="proton"):
+    cfg = BeamConfig(species=species, energy=0.050, frequency=162.5,
                      current=current, n_particles=n, distribution="gaussian",
                      cutoff=3.0, emit_nx=0.02, alpha_x=0.0, beta_x=0.05,
                      emit_ny=0.02, alpha_y=0.0, beta_y=0.05,

@@ -91,9 +91,11 @@ def test_missing_vane_file_stops_the_run_and_names_it(gen, tmp_path):
 @pytest.mark.slow
 def test_the_tuned_run(gen):
     """The run the GUI shows for this project (20000 particles, seed 42)
-    leaves the RFQ as make_matched_deck.py documents it.  About 10 particles
+    leaves the RFQ as make_matched_deck.py documents it.  (A run with three
+    RF periods in a row, whose middle bunch has real neighbours, gives
+    98.59 % accelerated and 0.179 / 0.171 mm mrad.)  About 10 particles
     leave unaccelerated; the statistics leave them out (they would set the
-    exit energy spread: 57 keV against 8.1).  The rms rows along the RFQ
+    exit energy spread: 59 keV against 7.7).  The rms rows along the RFQ
     stay on the bunch's scale: a particle that left the stored field region
     used to fly on to 1 m off axis and read 2.9 mm mrad there (the rule that
     loses it is pinned in tests/rfq_td/test_left_field_region.py)."""
@@ -117,9 +119,9 @@ def test_the_tuned_run(gen):
     i = next(k for k, n in enumerate(names) if n.startswith("RFQ_"))
     assert max(rec.emit_nx[i:]) < 0.35 and max(rec.emit_ny[i:]) < 0.35
     assert max(rec.sigma_x[i:]) < 1.5 and max(rec.sigma_y[i:]) < 1.5
-    assert 0.160 < rec.emit_nx[-1] < 0.175 and 0.160 < rec.emit_ny[-1] < 0.175
+    assert 0.173 < rec.emit_nx[-1] < 0.188 and 0.165 < rec.emit_ny[-1] < 0.181
     assert 1e3 * rec.sigma_w[-1] < 10.0           # keV, the accelerated beam
-    assert 76.7 < rec.transmission[-1] < 76.9      # everything alive counts
+    assert 76.0 < rec.transmission[-1] < 76.4      # everything alive counts
     w = beam.ref.w_kin + beam.particles[:, 5]
     accelerated = np.count_nonzero(beam.alive_mask & (w > 2.0))
-    assert accelerated / (rec.transmission[i - 1] / 100 * len(w)) > 0.99
+    assert accelerated / (rec.transmission[i - 1] / 100 * len(w)) > 0.98

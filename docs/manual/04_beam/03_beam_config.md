@@ -173,7 +173,10 @@ stored a full bunch spacing away, inflating every reported σ_φ / ε_z.
 With the flag on, `Tracker._fold_phase` folds Δφ into one bunch
 spacing (period 360·f_local/f_bunch — **720° after a 162.5 → 325 MHz
 jump**) after every element and before every space-charge kick, so the
-train never forms.
+train never forms.  Inside an RFQ tracked by the
+[time-domain solver](../03_elements/20_rfq_time_domain.md) the recorded
+statistics count one RF period with or without the flag; behind the RFQ
+the flag decides.
 
 It applies only to a beam that was injected DC and has since been
 bunched by a **time-varying RF** element; a beam born bunched, or one

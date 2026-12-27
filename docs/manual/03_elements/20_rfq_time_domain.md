@@ -97,7 +97,7 @@ error, failure and parameter studies.
 - 48 steps per RF period by default (`rfq_td_steps_per_period`).
 - On PXIE, 48 and 96 steps give the same transmission, energy and
   emittances.  Toutatis's own PXIE runs used 12 steps per period, which
-  shifts the 5 mA transmission by about 2 points.
+  shifts the 5 mA transmission by 1.1 points.
 
 **Space charge.**
 - Particles are deposited (cloud in cell) at a common time on a grid one
@@ -108,6 +108,33 @@ error, failure and parameter studies.
 - This is the field of an infinite train of identical bunches.  For the
   DC beam at the entrance that is exact; through the buncher it supplies
   the neighbouring bunches.
+- The one RF period of beam that is tracked is the one the RFQ captures as
+  one bunch.  HELIX finds where it starts itself: 2000 of the beam's
+  particles are tracked to the RFQ exit, first without space charge, then
+  with it (once more if that moves the start by more than 20°), which takes
+  a few seconds; then every arrival phase is moved by whole periods into the
+  period that starts there.
+    - For a continuous beam every choice of the period is the same beam, so
+      the phases at which the particles are launched do not matter.
+    - A period cut elsewhere holds the rear of one bunch and the front of
+      the next.  At one moment the two are a bunch spacing apart in the
+      RFQ, at different points of their transverse oscillation, and the
+      solver would put their charge in one place.  Releases up to 1.26.3
+      did this: the size oscillation along the RFQ then came out too small,
+      at about half its amplitude in the second half of a 5 mA, 162.5 MHz
+      RFQ.
+    - Particles that arrive near the cut are still captured on either side
+      of it: 7 % of the captured beam on PXIE at 5 mA (36 % before), more at
+      higher currents.
+    - The run records the start (`period_start_deg` in `rfq_td`).
+- Space charge acts on a particle from the entrance plate on.  The beam is
+  given there, by the line in front of the RFQ or by a particle file, with
+  all the space charge up to that point.  To have all particles at one time
+  the solver takes them back, up to 1.25 bunch spacings in front of the
+  plate, and flies them to it again.  On that way they belong to the train
+  the others feel, but are not pushed themselves.  Releases up to 1.26.3
+  pushed them a second time: at 5 mA the beam entered the RFQ 0.3 to 0.8 %
+  larger than it was delivered, at 25 mA 3 to 4 %.
 - The grid adapts to the beam:
   - the transverse grid spans ±4.5 rms;
   - the cells per period follow the bunch core length.
@@ -120,29 +147,36 @@ error, failure and parameter studies.
   about ±14 %.
 
 **Injection and exit.**
-- The beam enters as given at the chain entrance. Each particle's phase
-  becomes an arrival time, and the particle is drifted back to a common
-  start time upstream of the entrance plate.
+- The beam enters as given at the chain entrance (with space charge, each
+  phase first moved by whole periods into the bunch's own period, see
+  above). Each particle's phase becomes an arrival time, and the particle is
+  drifted back to a common start time upstream of the entrance plate.
 - At every cell exit, each particle's crossing is recorded, interpolated
   inside the time step.
 - A DC beam is one period of a steady train, with no phase origin of
   its own.  The bunch core is centred at the RFQ exit, on the reference
   particle's phase.
-  - The RFQ's buckets need not line up with the injection window:
-    particles injected near its edges are captured one period earlier
-    or later.  Each captured particle is counted in the bucket it ends
-    in — in a steady train it is the neighbouring window's particle of
-    the main bunch — so the accelerated beam leaves as one bunch, with
-    or without `periodic_phase` (PXIE at 0 mA: σφ 6.4°).
+  - The RFQ's buckets need not line up with the injection window (without
+    space charge it is taken as given): particles injected near its edges
+    are captured one period earlier or later.  Each captured particle is
+    counted in the bucket it ends in — in a steady train it is the
+    neighbouring window's particle of the main bunch — so the accelerated
+    beam leaves as one bunch, with or without `periodic_phase` (PXIE at
+    0 mA: σφ 6.4°).  Without space charge that covers the main bunch and
+    its two neighbours: a beam whose arrival phases spread over more than
+    about two periods can leave some particles a period further away.
   - A slow particle that is not captured keeps its lag.  With
     `periodic_phase` (the PXIE projects set it) such particles are
     folded onto the bunch after every cell, as after any element; σφ of
-    all particles at the PXIE exit is 6.9° with the fold and about 2000°
-    without it.
+    all particles behind the PXIE RFQ is 6.9° with the fold and about 2000°
+    without it.  The statistics recorded inside the RFQ count each particle
+    in one RF period in any case (see *Statistics along the RFQ*).
   - Every particle's shift is a whole number of periods, the same at
     every cell, so its phase is continuous through the RFQ.  Between the
     input and the first cell the whole beam moves by the constant that
-    centres the exit bunch — for a DC beam, a relabelling of time.
+    centres the exit bunch, and with space charge each particle also by the
+    whole periods that put it into the bunch's period — for a DC beam, a
+    relabelling of time.
   - A DC beam that has passed a static electric element (einzel lens,
     extraction column) is accepted.  As in a per-cell run, HELIX then
     never marks it a bunch train, so `periodic_phase` does not fold it.
@@ -150,8 +184,9 @@ error, failure and parameter studies.
   run, so the reference itself, and the phasing of the RF elements
   downstream, are the same in both solvers.  The beam's centroid can sit
   off it in energy: on PXIE the bunch leaves 23 keV above the reference
-  (Toutatis reports about +28 keV), mostly from cell 201 (see *Why the
-  exit energies differ*).  The run records this offset
+  without space charge and 27 keV above it at 5 mA (Toutatis's bunch: 24
+  and 25 keV above the same energy; medians), mostly from cell 201 (see
+  *Why the exit energies differ*).  The run records this offset
   (`exit_w_offset_kev`) and warns when it exceeds 0.5 % of the energy;
   downstream RF elements see the beam off their design energy by that
   much, as in TraceWin with a Toutatis RFQ.
@@ -179,6 +214,19 @@ error, failure and parameter studies.
 - Each loss is recorded at the particle's own z, with the name of the
   cell it died in.
 
+**Statistics along the RFQ.**  The rms phase, the longitudinal emittance
+and the longitudinal Twiss parameters recorded inside the RFQ, and the
+phase-space plots there (unless their **fold φ** switch is off), count every
+particle in the RF period around the bunch, as Toutatis does.  The forces
+in the RFQ repeat every period (exactly without space charge, nearly so
+with it), so a particle that is a period behind is the neighbouring
+period's particle in this one.  In releases up to 1.26.3, 0.1 % of the
+particles half a period or more from the bunch could double the recorded
+rms phase.  The particles' own phases, and everything recorded behind the
+RFQ, are not changed.  Without `periodic_phase` the rms phase and the
+longitudinal emittance can therefore step up in the first row behind the
+RFQ: there a particle that is whole periods away counts where it is.
+
 **Statistics of the accelerated beam.**  Some particles fall behind the
 bunch: they lag the reference particle by more than half of its energy gain.
 On PXIE at 5 mA, about 10 in 15 500 leave the RFQ near 28 keV, 2 MeV below
@@ -190,8 +238,8 @@ emittances, energy spread, Twiss parameters and density.  Each particle is
 left out from the cell after the last one where it lagged the reference
 energy by less than a tenth of the reference gain, that is, from where it
 fell behind the bunch, so every plot and tile describes the accelerated
-beam.  Otherwise those few particles set the exit energy spread: 57 keV
-against 8.1 keV.  Turn the setting off, with Numerics →
+beam.  Otherwise those few particles set the exit energy spread: 59 keV
+against 7.7 keV.  Turn the setting off, with Numerics →
 *RFQ statistics: accelerated particles only* or `--rfq-stats all`, to count
 every surviving particle.  The run's log line gives the count.
 
@@ -203,17 +251,22 @@ Toutatis's own 7786 input particles at the RFQ entrance (H⁻, 30 keV →
 | | Toutatis | time-domain, vane file | time-domain, vanes from the cards | per-cell (`antisym`) |
 |---|---|---|---|---|
 | transmission, 0 mA | 98.37 % | 98.50 % | 98.19 % | 98.82 % |
-| transmission, 5 mA (3.893 mA alive) | 80.40 % | 80.91 % | 79.28 % | 83.48 % |
-| exit ⟨W⟩, 5 mA | 2.1211 MeV | 2.1221 MeV | 2.0998 MeV | 2.0988 MeV |
+| transmission, 5 mA (3.893 mA alive) | 80.40 % | 82.28 % | 80.91 % | 83.48 % |
+| exit ⟨W⟩, 5 mA | 2.1211 MeV | 2.1249 MeV | 2.1042 MeV | 2.0988 MeV |
+
+The mean energy counts every particle that leaves, also the few that are
+not accelerated (ten of Toutatis's at 5 mA, near 28 keV); of the
+accelerated ones alone it is 2.1237 MeV in Toutatis and 2.1262 MeV with
+the vane file.
 
 The losses along z follow Toutatis: the counts of particles alive at
-the cell exits outside the buncher's loss burst agree within 0.6 % of
-the input (0.2 % at 0 mA), and the burst (about 1260 particles at 5 mA between 0.65
+the cell exits outside the buncher's loss burst agree within 1.9 % of
+the input (0.2 % at 0 mA), and the burst (about 1200 particles at 5 mA between 0.65
 and 1.08 m) sits at the same place, the time-domain losses trailing by
-about 5 cm.  At 5 mA, σx and σy at the cell exits lie within a median
-of 8 % of Toutatis's table (the median over the cells beyond 0.25 m of
-|σ_HELIX/σ_Toutatis − 1|).  That table holds fixed-time snapshots,
-while HELIX records fixed-z crossings.
+about 7 cm.  At 5 mA, σx and σy at the cell exits lie within a median
+of 9 % of Toutatis's table (the median over the cells beyond 0.25 m of
+|σ_HELIX/σ_Toutatis − 1|), the rms phase within 7 %.  That table holds
+fixed-time snapshots, while HELIX records fixed-z crossings.
 
 Exit emittances (normalised rms, of the accelerated particles,
 W > 2.0 MeV — Toutatis's exit file also holds about ten unaccelerated
@@ -222,12 +275,45 @@ particles, which raise its 5 mA x-emittance from 0.387 to 0.465):
 | mm·mrad, x / y | Toutatis | time-domain |
 |---|---|---|
 | 0 mA | 0.300 / 0.298 | 0.314 / 0.304 |
-| 5 mA | 0.387 / 0.352 | 0.396 / 0.407 |
+| 5 mA | 0.387 / 0.352 | 0.401 / 0.409 |
 
-At 5 mA the vertical emittance is 16 % above Toutatis's, the one clear
-difference left.  It is not the time step: at Toutatis's 12 steps per
-period it rises to 0.427.  Vane image charges, which Toutatis includes
-and this solver does not yet, are the leading candidate.
+At 5 mA the vertical emittance is 16 % above Toutatis's, the largest
+difference; the transmission is 1.9 points higher, the bunch is shorter
+(rms phase 6.5° against 8.4°) and its energy spread larger (12.4 keV
+against 9.8 keV).  It is not the time step: 96 steps per period give
+82.33 % and 0.400 / 0.409, and at Toutatis's 12 steps the transmission
+rises to 83.4 % and the emittances to 0.419 / 0.423.  Vane image charges,
+which Toutatis includes and this solver does not yet, are the leading
+candidate.
+
+Releases up to 1.26.3 came closer to Toutatis's transmission here
+(80.91 %), with emittances of 0.396 / 0.407.  That was chance: of the
+particles that enter, three RF periods in a row, the check described next,
+accelerate 81.9 %, this version 82.2 %, 1.26.3 80.9 % and Toutatis 80.3 %;
+the emittances of the three periods are 0.397 / 0.404.
+
+**One bunch, or two half bunches.**  A run with three RF periods in a row,
+each with its own particles, gives the bunch in the middle real
+neighbours of the right age: a steady beam, whatever period is taken as
+the first.  HELIX against it at the RFQ exit (accelerated particles):
+
+| | | σx | σy | ε_x | ε_y | ε_z | rms phase |
+|---|---|---|---|---|---|---|---|
+| PXIE, 5 mA | this version | +0.1 % | +0.4 % | +1.2 % | +1.3 % | −0.3 % | −0.2 % |
+| | up to 1.26.3 | −3.5 % | −1.5 % | −0.2 % | +0.9 % | +10.7 % | +8.5 % |
+| another 162.5 MHz, 2.1 MeV RFQ, 5 mA | this version | +0.6 % | +0.6 % | +0.7 % | +0.9 % | +0.4 % | +0.8 % |
+| | up to 1.26.3 | −0.7 % | −0.8 % | −0.3 % | −0.6 % | +6.6 % | +1.3 % |
+| the same at 25 mA | this version | −0.8 % | −0.6 % | −0.5 % | +1.0 % | +17 % | −1.3 % |
+| | up to 1.26.3 | +1.4 % | +1.2 % | +8.1 % | +9.9 % | +26 % | −9.6 % |
+
+(Statistical error: PXIE, 7786 particles per period, 1.4 % in the sizes
+and 2.2 % in the emittances; the other RFQ, 74 739 particles, 0.4 % and
+0.7 %.  Releases up to 1.26.3 had both errors, the bunch cut in two and the
+second push in front of the entrance plate.)
+
+At 25 mA no start puts the whole beam into one bunch: 10 % of the captured
+particles stay in a neighbouring one, and the longitudinal emittance comes
+out too large.
 
 **Why the exit energies differ.**  Up to cell 199 the vane file and
 the vanes built from the cards give the same bunch energy, within

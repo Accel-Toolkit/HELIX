@@ -20,6 +20,11 @@ and the short bunch at the RFQ exit are both resolved.  Particles
 outside the transverse grid get the monopole field of the period's
 line charge.
 
+The beam is given at the RFQ's entrance plate, with all the space charge up
+to there; the solver takes the particles back to one common time and flies
+them to the plate again.  On that way they belong to the train the others
+feel, but are not kicked themselves (``z_from``).
+
 Units: mm, V, C.  The charge is deposited unsigned: the field returned
 is that of a positive beam, and q·E is then +|q|·E for either species.
 """
@@ -79,8 +84,12 @@ class PeriodicTrainSpaceCharge:
                  nx: int = 64, nz_min: int = 32, nz_max: int = 256,
                  extent: float = 4.5, cells_per_sigma_z: float = 6.0,
                  grid_tol: float = 0.02, magnetic: bool = True,
-                 cache_size: int = 64, cache_bytes: int = 256 * 1024 ** 2):
+                 cache_size: int = 64, cache_bytes: int = 256 * 1024 ** 2,
+                 z_from: float | None = None):
         self.qm = float(macro_charge_C)
+        #: particles at z < z_from (mm) make the field but do not feel it
+        #: (None: everyone feels it)
+        self.z_from = None if z_from is None else float(z_from)
         self.lam = float(wavelength_mm)
         self.nx = int(nx)
         self.nz_min = int(nz_min)
@@ -224,13 +233,18 @@ class PeriodicTrainSpaceCharge:
 
     def kick(self, X, Y, Z, ux, uy, uz, active, dt_ns, k_e):
         """Apply Δ(γβ) = k_e·E·dt (|q| E for either species) to the active
-        particles; ``k_e`` converts V/mm to 1/ns of γβ."""
+        particles at z >= ``z_from``; ``k_e`` converts V/mm to 1/ns of γβ.
+        All active particles make the field."""
         idx = np.flatnonzero(active)
         if idx.size < 2 or self.qm == 0.0:
             return
         g = np.sqrt(1.0 + ux[idx] ** 2 + uy[idx] ** 2 + uz[idx] ** 2)
         bz = uz[idx] / g
         ex, ey, ez = self.field(X[idx], Y[idx], Z[idx], bz)
+        if self.z_from is not None:
+            on = Z[idx] >= self.z_from
+            if not on.all():
+                idx, bz, ex, ey, ez = idx[on], bz[on], ex[on], ey[on], ez[on]
         ft = k_e * dt_ns
         fm = (1.0 - bz * bz) if self.magnetic else 1.0   # v×B of the beam
         ux[idx] += ft * ex * fm

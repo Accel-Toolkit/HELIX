@@ -357,6 +357,14 @@ That is why the fix lives in the tracking coordinates
 gone there is nothing left to decide.  For a run made without the
 flag, read bunch length off the folded plot.
 
+Inside an RFQ tracked by the
+[time-domain solver](20_rfq_time_domain.md#physics) the reason for not
+folding does not hold: its space charge is that of the periodic train, so
+the forces repeat from one period to the next (exactly without space
+charge, nearly so with it) and a particle one period behind is the
+neighbouring period's particle.  There the recorded statistics count every
+particle in the RF period around the bunch, with or without the flag.
+
 **Space charge through the RFQ (Phase 4 audit, 2026-07-30)**: RFQ
 cells ride the tracker's Strang SC bundles like any field map, and the
 LEBT solenoids' `.scc` neutralisation profiles are honoured.  The

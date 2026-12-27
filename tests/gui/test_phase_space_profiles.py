@@ -103,6 +103,99 @@ def _range(q):
 
 
 # -------------------------------------------------------------------- tests
+@pytest.mark.parametrize("marked", [False, True])
+def test_exit_beam_of_a_line_that_ends_in_a_time_domain_rfq(qapp, marked):
+    """Such a run marks its beam (``beam.stats_one_period``): the statistics
+    of its last row count every particle in the bunch's RF period, and the
+    window shows the same, also in a run with periodic phases, where the
+    "fold φ" switch is off and disabled.  Switched off by hand it shows the
+    phases as tracked."""
+    p = _particles(400)
+    p[7, 4] += 1080.0
+    st = _state(p)
+    st.results.beam.stats_one_period = marked
+    dlg = _popup(st)
+    try:
+        q, _ref_, source, _n = dlg._current_particles_with_ref()
+        assert source == "exit beam" and len(q) == 400
+        assert dlg._n_left_out == 0
+        want = p.copy()
+        if marked:
+            want[7, 4] -= 1080.0
+        assert np.allclose(q, want)
+        assert dlg._folded(q)[1] == 1            # (the display folds it else)
+        assert np.ptp(dlg._folded(q)[0][:, 4]) < 360.0
+        dlg._wrap_phi.setChecked(False)
+        assert np.array_equal(dlg._current_particles(), p)
+        assert dlg._folded(p)[1] == 0
+        st.results.periodic_phase = True
+        dlg.refresh(st.results)
+        assert not dlg._wrap_phi.isEnabled()
+        assert np.allclose(dlg._current_particles(), want)
+        # and says that it moved a particle, in the table and the tip
+        dlg._params_btn.setChecked(True)
+        where = " ".join(dlg._table.item(r, 1).text()
+                         for r in range(dlg._table.rowCount())
+                         if dlg._table.item(r, 1) is not None)
+        moved = "folded: 1 particles from adjacent RF buckets"
+        assert (moved in where) == marked
+        assert ("folding 1 particles" in dlg._wrap_phi.toolTip()) == marked
+        assert np.array_equal(st.results.beam.particles, p)
+    finally:
+        dlg.deleteLater()
+
+
+def test_a_bunch_stored_a_period_away_is_not_called_folded(qapp):
+    """``periodic_phase`` stores a bunch that is at 204 deg from the
+    reference at -156 deg.  The window shows it at 204 deg, as the run's
+    statistics have it, and counts the one particle of another period."""
+    p = _particles(400)
+    p[:, 4] += 204.0 - 360.0
+    p[7, 4] += 720.0
+    st = _state(p)
+    st.results.beam.stats_one_period = True
+    st.results.beam.stats_phase_near = 203.0
+    st.results.periodic_phase = True
+    dlg = _popup(st)
+    try:
+        q, moved = dlg._folded(dlg._current_particles())
+        assert moved == 1
+        assert abs(q[:, 4] - 204.0).max() < 60.0
+    finally:
+        dlg.deleteLater()
+
+
+def test_a_place_inside_a_time_domain_rfq_shows_the_recorded_numbers(qapp):
+    """The window's particles, folded as it folds them, have exactly the rms
+    phase of the run's row at that place, also where the beam is hardly
+    bunched yet; "fold φ" off: the phases as tracked."""
+    from linac_gen.core.beam import Beam
+    rng = np.random.default_rng(2)
+    p = _particles(3000)
+    p[:, 4] = 130.0 + 80.0 * rng.normal(size=3000)
+    p[:, 4] += 360.0 * rng.choice([-1, 0, 1], 3000, p=[0.2, 0.6, 0.2])
+    b = Beam(ref=_ref(100.0), n_particles=3000, current=0.0)
+    b.particles[:] = p
+    b.stats_one_period = True
+    st = _state(_particles(400))
+    rec = st.results
+    rec.record(b, 100.0)
+    recorded = rec.sigma_phi[-1]
+    del rec.s[-1]
+    rec.save_snapshot(b, 100.0)
+    dlg = _popup(st)
+    try:
+        dlg._location.setCurrentIndex(dlg._location.findData(100.0))
+        q, moved = dlg._folded(dlg._current_particles())
+        assert np.std(q[:, 4]) == pytest.approx(recorded, rel=1e-12)
+        assert moved == np.count_nonzero(np.abs(q[:, 4] - p[:, 4]) > 180.0)
+        assert 1000 < moved < 1500
+        dlg._wrap_phi.setChecked(False)
+        assert np.array_equal(dlg._folded(dlg._current_particles())[0], p)
+    finally:
+        dlg.deleteLater()
+
+
 def test_profiles_are_the_histograms_of_the_plotted_coordinates(qapp):
     p = _particles()
     dlg = _popup(_state(p))

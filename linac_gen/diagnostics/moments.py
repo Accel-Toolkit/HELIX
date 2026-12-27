@@ -4,13 +4,34 @@ import numpy as np
 PHASE_COL = 4          # Δφ [deg] — the only 2π-periodic coordinate
 
 
-def wrap_phase_column(particles: np.ndarray) -> tuple[np.ndarray, int]:
+def bunch_phase(dphi: np.ndarray, near: float | None = None) -> float:
+    """Phase of the bunch [deg] in a beam that repeats every RF period: the
+    circular mean of ``dphi`` [deg], in the period next to ``near`` (the
+    median, if not given).
+
+    Whole periods added to single particles do not change it, unlike the
+    median, which then sets the period only: with phases stored within ±180°
+    of the reference (``periodic_phase``), a bunch 120° away from the
+    reference is cut in two and the median lies between the parts, or jumps
+    from one to the other (hence ``near``).  NaN if a phase is NaN."""
+    a = np.radians(dphi)
+    c = float(np.degrees(np.arctan2(np.mean(np.sin(a)), np.mean(np.cos(a)))))
+    if near is None:
+        near = float(np.median(dphi))
+    if not np.isfinite(near - c):
+        return c
+    return c + 360.0 * round((near - c) / 360.0)
+
+
+def wrap_phase_column(particles: np.ndarray, centre: float | None = None
+                      ) -> tuple[np.ndarray, int]:
     """Fold Δφ into one RF period about the bunch centroid — VIEW ONLY.
 
     Returns ``(particles_or_folded_copy, n_folded)``; the input array is
     returned UNCHANGED (same object, no copy) when no particle lies more
     than 180° from the median, and the fold is anchored on the median
     because the mean of a multi-bucket sample sits between buckets.
+    ``centre`` [deg]: fold about this phase instead.
 
     WHAT IT IS FOR.  An RFQ turns a DC beam into a *bunch train*: one
     bunch per RF period.  HELIX seeds one RF period, and during bunching
@@ -19,7 +40,17 @@ def wrap_phase_column(particles: np.ndarray) -> tuple[np.ndarray, int]:
     bunch.  Folding gives the single-bucket view TraceWin/Toutatis draw.
     The GUI phase-space popup calls this behind its "fold φ" checkbox.
 
-    WHY IT IS **NOT** USED FOR REPORTED STATISTICS (σ_φ, ε_z, z-Twiss).
+    WHERE THE REPORTED STATISTICS USE IT: inside an RFQ tracked by the
+    time-domain solver (``recorder.stat_particles``), about the phase of the
+    bunch (:func:`bunch_phase`).  There the beam is one period of a steady
+    train by construction, not by inference, and its forces repeat every RF
+    period: a particle one period away is the main bunch's particle of the
+    neighbouring period.  (Exactly without space charge; with it all but so:
+    the space charge folds the particles at one time, so a particle that
+    comes a period later meets a bunch a period older.)
+
+    WHY IT IS **NOT** USED FOR THE OTHER REPORTED STATISTICS (σ_φ, ε_z,
+    z-Twiss of the per-cell RFQ model and of everything after the RFQ).
     Two adversarial reviews measured that on the real PXIE deck
     (2026-07-30) and it does not survive:
 
@@ -52,7 +83,7 @@ def wrap_phase_column(particles: np.ndarray) -> tuple[np.ndarray, int]:
     subtly wrong, and the single-bunch view is available in the plot.
 
     Note the two folds differ deliberately: this one is anchored on the
-    MEDIAN with a hard 360° period (it has only the array to work
+    beam with a hard 360° period (it has only the array to work
     from), while the tracker anchors on Δφ = 0 and uses the true bunch
     spacing 360·f_local/f_bunch, which is 720° after a frequency jump.
     KNOWN LIMITATION of that asymmetry: downstream of a frequency jump
@@ -64,7 +95,7 @@ def wrap_phase_column(particles: np.ndarray) -> tuple[np.ndarray, int]:
     if len(particles) == 0:
         return particles, 0
     dphi = particles[:, PHASE_COL]
-    med = np.median(dphi)
+    med = np.median(dphi) if centre is None else centre
     dev = dphi - med
     n_wrapped = int(np.count_nonzero(np.abs(dev) > 180.0))
     if n_wrapped == 0:

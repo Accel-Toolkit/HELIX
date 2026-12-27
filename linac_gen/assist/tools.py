@@ -634,12 +634,15 @@ def _summarize_beam(ctx, s_m: float | None = None):
     if gate:
         return gate
     from linac_gen.diagnostics.beam_summary import summarize_particles
+    from linac_gen.diagnostics.recorder import stat_particles
     res = ctx.results
+    # the particles the run's own statistics describe
     particles, ref, n_total, where = None, None, None, "exit"
     if s_m is not None:
         s_mm = float(s_m) * 1000.0
         try:
-            particles = res.alive_at(s_mm)
+            alive = res.alive_at(s_mm)
+            particles = res.stat_at(s_mm)
             all_p, ref = res.beam_at(s_mm)
             n_total = len(all_p)
             where = f"snapshot s={s_m:g} m"
@@ -652,10 +655,11 @@ def _summarize_beam(ctx, s_m: float | None = None):
         if beam is None:
             return _err("results carry no exit particle distribution "
                         "(envelope run?) — use result_summary instead")
-        particles, ref = beam.alive_particles, beam.ref
+        alive, particles, ref = beam.alive_particles, stat_particles(beam), beam.ref
         n_total = beam.particles.shape[0]
     rows = summarize_particles(particles, ref, n_total=n_total,
-                               location=where)
+                               location=where,
+                               n_left_out=len(alive) - len(particles))
     return _ok({"rows": [{"group": g, "name": n, "value": v, "unit": u}
                          for (g, n, v, u) in rows]},
                _ctx_provenance(ctx))

@@ -4,8 +4,8 @@ import math
 
 import numpy as np
 from linac_gen.diagnostics.moments import (
-    compute_moments, compute_emittance,
-    compute_twiss_from_particles, compute_halo,
+    PHASE_COL, bunch_phase, compute_moments, compute_emittance,
+    compute_twiss_from_particles, compute_halo, wrap_phase_column,
 )
 from linac_gen.diagnostics.eigenemittance import eigenemittances
 
@@ -98,16 +98,40 @@ def run_current_mA(results):
     return cur if math.isfinite(cur) else None
 
 
-def stat_particles(beam) -> np.ndarray:
+def _around_the_bunch(particles: np.ndarray, near=None) -> np.ndarray:
+    """``particles``, each in the RF period around the bunch, which is next
+    to the phase ``near`` (deg; default: their median)."""
+    if len(particles) == 0:
+        return particles
+    return wrap_phase_column(
+        particles, bunch_phase(particles[:, PHASE_COL], near))[0]
+
+
+def stat_particles(beam, one_period: bool = True) -> np.ndarray:
     """The particles the recorded statistics describe: the alive ones, less
     any marked in ``beam.stats_excluded`` (the time-domain RFQ solver marks
     particles that leave an RFQ unaccelerated, from the cell where they fall
     behind the bunch: :attr:`StepConfig.rfq_stats_accelerated`).  Such
-    particles stay alive and count in the transmission."""
+    particles stay alive and count in the transmission.
+
+    With ``beam.stats_one_period`` (set inside a time-domain RFQ) each is
+    returned in the RF period around the bunch: one period of particles
+    stands for the whole train there and the forces repeat every period, so
+    one that is a period behind is the neighbouring period's particle in
+    this one (:func:`~linac_gen.diagnostics.moments.wrap_phase_column`).
+    ``beam.stats_phase_near`` holds their median phase as the solver tracked
+    them, before ``periodic_phase`` folded the beam: it says which period
+    the bunch is in.  The beam's own phases are not changed;
+    ``one_period=False`` returns them as they are."""
     ex = getattr(beam, "stats_excluded", None)
     if ex is None or ex.shape != beam.lost.shape or not ex.any():
-        return beam.alive_particles
-    return beam.particles[beam.alive_mask & ~ex]
+        shown = beam.alive_particles
+    else:
+        shown = beam.particles[beam.alive_mask & ~ex]
+    if one_period and getattr(beam, "stats_one_period", False):
+        shown = _around_the_bunch(shown,
+                                  getattr(beam, "stats_phase_near", None))
+    return shown
 
 
 class DiagnosticRecorder:
@@ -224,6 +248,10 @@ class DiagnosticRecorder:
         # ``beam.stats_excluded``), another parallel dict; only snapshots
         # taken while particles were marked have an entry.
         self._snapshot_stat_masks = {}
+        # Snapshots taken inside a time-domain RFQ, whose statistics count
+        # every particle in one RF period (``beam.stats_one_period``), each
+        # with ``beam.stats_phase_near``.
+        self._snapshot_one_period = {}
 
         # ------------------------------------------------------------------
         # 2-D density grids — one column per s-step, one row per bin.
@@ -593,6 +621,11 @@ class DiagnosticRecorder:
             stat_masks[s_position] = np.asarray(ex, bool).copy()
         else:
             stat_masks.pop(s_position, None)
+        one_period = self.__dict__.setdefault("_snapshot_one_period", {})
+        if getattr(beam, "stats_one_period", False):
+            one_period[s_position] = getattr(beam, "stats_phase_near", None)
+        else:
+            one_period.pop(s_position, None)
 
     def beam_at(self, s_position: float):
         """Retrieve saved snapshot. Returns (particles, ref) or raises KeyError."""
@@ -608,18 +641,31 @@ class DiagnosticRecorder:
             return particles
         return particles[~lost]
 
-    def stat_at(self, s_position: float):
+    def one_period_at(self, s_position: float) -> bool:
+        """Whether the snapshot at ``s_position`` was taken inside a
+        time-domain RFQ, where the statistics count every particle in the RF
+        period around the bunch."""
+        return s_position in getattr(self, "_snapshot_one_period", ())
+
+    def stat_at(self, s_position: float, one_period: bool = True):
         """The particles of the snapshot at ``s_position`` that the
         statistics describe: :meth:`alive_at` less those marked in
-        ``beam.stats_excluded`` when the snapshot was taken (see
-        :func:`stat_particles`).  Equal to :meth:`alive_at` when none were
-        marked.  Raises KeyError if there is no snapshot there."""
+        ``beam.stats_excluded`` when the snapshot was taken, inside a
+        time-domain RFQ each in the RF period around the bunch (with
+        ``one_period=False`` where it is; see :func:`stat_particles`).
+        Equal to :meth:`alive_at` everywhere else.  Raises KeyError if there
+        is no snapshot there."""
         particles, _ref = self._snapshots[s_position]
         ex = getattr(self, "_snapshot_stat_masks", {}).get(s_position)
         if ex is None or len(ex) != len(particles):
-            return self.alive_at(s_position)
-        lost = self._snapshot_masks.get(s_position)
-        keep = ~ex
-        if lost is not None and len(lost) == len(particles):
-            keep &= ~lost
-        return particles[keep]
+            shown = self.alive_at(s_position)
+        else:
+            lost = self._snapshot_masks.get(s_position)
+            keep = ~ex
+            if lost is not None and len(lost) == len(particles):
+                keep &= ~lost
+            shown = particles[keep]
+        if one_period and self.one_period_at(s_position):
+            shown = _around_the_bunch(shown,
+                                      self._snapshot_one_period[s_position])
+        return shown

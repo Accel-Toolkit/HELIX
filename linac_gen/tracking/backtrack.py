@@ -365,6 +365,8 @@ class _Backtracker:
                     "backward walk undoes the RFQ cell by cell with the "
                     "per-cell model", BacktrackWarning, stacklevel=2)
 
+        # a beam from the end of a time-domain RFQ: no such RFQ on the way back
+        self.beam.stats_one_period = False
         exit_state = self.table[self.end + 1]
         self.recorder.record(self.beam, exit_state.s, element_name="INPUT")
 

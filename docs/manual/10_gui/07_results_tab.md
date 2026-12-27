@@ -232,7 +232,11 @@ the checkbox.
     counts them in its macroparticle and transmission rows, as the run
     does, and has a row "left out of the statistics".  Two MeV below
     the bunch, a handful of them would otherwise stretch the φ–W
-    energy axis several times over.
+    energy axis several times over.  Inside an RFQ tracked by that
+    solver each particle is drawn in the RF period around the bunch, as
+    the statistics count it; with **fold φ** switched off, where it is.
+    (In a run with periodic phase the switch is disabled, and the period
+    around the bunch is what is shown.)
 * **LATTICE PARAMETERS** — per-element field/optics scalars read off the
   lattice itself; see [Lattice-parameter field plots](#lattice-params) below.
 * **RFQ** — ten panels on the RFQ: vane geometry, cross-section,

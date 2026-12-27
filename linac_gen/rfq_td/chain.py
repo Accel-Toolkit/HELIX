@@ -17,6 +17,10 @@ the bunch core is centred at the chain exit and the same constant is used
 at every cell.  Each particle is assigned to the main bunch by whole RF
 periods (exact for a steady DC-injected train — the time-domain space
 charge assumes the same periodicity).
+
+With space charge the beam is launched as exactly one RF period, cut where
+the RFQ itself cuts the continuous beam into bunches, so that the captured
+particles are one bunch (:meth:`RfqTdDriver._bunch_start`).
 """
 from __future__ import annotations
 
@@ -35,6 +39,10 @@ _log = logging.getLogger(__name__)
 #: the cell exit (the per-cell model records every 0.1 mm -- tens of
 #: thousands of planes over an RFQ, too many to keep for every particle)
 SUBPLANES_PER_CELL = 4
+
+#: particles of the beam that look for the arrival phase at which the RFQ
+#: cuts it into bunches, before a run with space charge
+START_SAMPLE = 2000
 
 
 class RfqTdError(RuntimeError):
@@ -94,6 +102,17 @@ def _note_once(lattice, level, msg, *args):
         return
     seen.add(key)
     _log.log(level, msg, *args)
+
+
+def _at_common_time(P, xp, yp, vz, phi_deg, f_ghz):
+    """The particles ``P`` (at the RFQ entrance, arrival phases
+    ``phi_deg``) drifted back to one common time, a quarter period before
+    the first of them arrives: ``(X, Y, Z, t0)`` in mm and ns after the
+    reference's arrival."""
+    t_arr = phi_deg / (360.0 * f_ghz)              # ns after ref
+    t0 = float(t_arr.min()) - 0.25 * (1.0 / f_ghz)
+    Z = -vz * (t_arr - t0)
+    return P[:, 0] + xp * Z, P[:, 2] + yp * Z, Z, t0
 
 
 class _Probe:
@@ -463,7 +482,7 @@ class RfqTdDriver:
                         n_stalled=0, n_left_map=0,
                         stats_accelerated=self.stats_accelerated,
                         n_unaccelerated=0, n_left_out=0,
-                        phase_origin_deg=0.0,
+                        phase_origin_deg=0.0, period_start_deg=None,
                         exit_w_offset_kev=0.0,
                         steps_per_period=self.steps, sc_every=self.sc_every,
                         geometry="", voltage_scale=1.0)
@@ -486,7 +505,6 @@ class RfqTdDriver:
         charge = float(ref.species.charge)
         f_mhz = float(ref.frequency)
         f_ghz = f_mhz * 1e-3
-        T = 1.0 / f_ghz
         P = beam.particles[alive]
         W = ref.w_kin + P[:, 5]
         g = 1.0 + W / mass
@@ -495,19 +513,25 @@ class RfqTdDriver:
         uz = bg / np.sqrt(1.0 + xp * xp + yp * yp)
         ux, uy = uz * xp, uz * yp
         vz = 299.792458 * uz / g
-        t_arr = P[:, 4] / (360.0 * f_ghz)              # ns after ref
-        t0 = float(t_arr.min()) - 0.25 * T
-        Z = -vz * (t_arr - t0)
-        X = P[:, 0] + xp * Z
-        Y = P[:, 2] + yp * Z
-        # ---- space charge as the tracker would apply it --------------------
-        sc = None
-        if tr._space_charge_active():
-            q = macro_charge_for(beam) * float(tr._sc_factor)
-            sc = PeriodicTrainSpaceCharge(q, float(ref.wavelength))
         planes = plane_z
         t_ref = (plane_ref[:, 1] - ref.phi_s) / (360.0 * f_ghz)   # ns
         z_len = float(edges[-1])
+        # ---- space charge as the tracker would apply it --------------------
+        sc = None
+        phi_in = P[:, 4]
+        start_deg = None
+        if tr._space_charge_active():
+            q = macro_charge_for(beam) * float(tr._sc_factor)
+            # from the entrance plate on: the beam is given there
+            sc = PeriodicTrainSpaceCharge(q, float(ref.wavelength),
+                                          z_from=0.0)
+            # one period of the continuous beam, cut where the RFQ cuts it
+            start_deg = self._bunch_start(
+                fmap, el, P, xp, yp, ux, uy, uz, vz, z_len, float(t_ref[-1]),
+                float(ref.w_kin), float(plane_ref[-1, 0]), q,
+                float(ref.wavelength), f_mhz, mass, charge)
+            phi_in = start_deg + np.mod(phi_in - start_deg, 360.0)
+        X, Y, Z, t0 = _at_common_time(P, xp, yp, vz, phi_in, f_ghz)
         n_el = len(tr.lattice.elements)
 
         def progress(z_med, _z_end):
@@ -532,10 +556,12 @@ class RfqTdDriver:
         # rec holds x, x', y, y', t - t_ref[k], W - w_ref[k] (float32).  A
         # DC-injected beam is one period of a steady train with no phase
         # origin of its own: the bunch core is centred at the chain exit
-        # (circular mean of the exit phases).  The time-domain bucket need
-        # not line up with the injection window, so the captured particles
-        # can fill two neighbouring buckets; which one is a step in the
-        # injection phase.  Each particle therefore gets a whole number of
+        # (circular mean of the exit phases).  Without space charge the
+        # period is the injection window as given, which need not line up
+        # with the buckets: the captured particles can fill two neighbouring
+        # ones; which one is a step in the injection phase.  (With space
+        # charge the few whose arrival is close to the cut can still do so.)
+        # Each particle therefore gets a whole number of
         # periods from its INJECTION phase (one boundary fitted on the
         # captured particles; in the periodic-train model this equals
         # re-wrapping its injection by whole periods): the captured
@@ -554,7 +580,7 @@ class RfqTdDriver:
             core = 0.0
         d_exit = np.full(alive.size, np.nan)
         d_exit[out] = np.degrees(w * ex[out, 4].astype(np.float64) - core)
-        periods = self._bucket_periods(P[:, 4], d_exit)
+        periods = self._bucket_periods(phi_in, d_exit)
         crossed = np.isfinite(rec[:, :, 4])
         # to HELIX coordinates, in place: x' and y' in mrad, phase in deg
         shift = np.degrees(core) + 360.0 * periods
@@ -603,6 +629,7 @@ class RfqTdDriver:
                     bucket_shifted=int(np.count_nonzero(
                         periods != np.median(periods))) if periods.size
                     else 0,
+                    period_start_deg=start_deg,
                     exit_w_offset_kev=round(1e3 * w_off, 3),
                     steps_per_period=self.steps, sc_every=self.sc_every,
                     geometry=str(el.source), voltage_scale=vscale)
@@ -633,6 +660,101 @@ class RfqTdDriver:
                          plane_ref=plane_ref, train_gate=gate, info=info,
                          behind_pid=alive[b_sel].astype(np.int64),
                          behind_plane=behind[b_sel].astype(np.int64))
+
+    def _bunch_start(self, fmap, el, P, xp, yp, ux, uy, uz, vz, z_len,
+                     t_exit, w_in, w_exit, q, wavelength, f_mhz, mass,
+                     charge) -> float:
+        """The arrival phase (deg, 0..360) at which the RFQ cuts the
+        continuous beam ``P`` into bunches: the beam's period that starts
+        there is captured as one bunch.
+
+        One RF period of a continuous beam stands for all of them, and any
+        choice is the same beam.  But the space charge folds all particles
+        onto one period at one time: a period that holds the rear of one
+        bunch and the front of the next puts the rear, one period behind in
+        its transverse oscillation, on top of the front, and that damps the
+        oscillation of the beam size.
+
+        A sample of the beam is tracked to the exit, first without space
+        charge, then, from the start found, with it (it moves the cut: in
+        a 162.5 MHz, 2.1 MeV RFQ from 74 deg to 69 deg at 5 mA and to
+        37 deg at 25 mA).  If that moves it by more than 20 deg (far above
+        the design current, or below the nominal voltage), a third step
+        starts from there; otherwise a third one finds the same start
+        within its scatter, 1 deg rms over different samples.  The share of
+        the captured particles left in a neighbouring bunch is 3 % at 5 mA
+        and 10 % at 25 mA there, with a flat minimum around the start."""
+        from linac_gen.rfq_td.space_charge import PeriodicTrainSpaceCharge
+        from linac_gen.rfq_td.tracker import TimeDomainTracker
+        f_ghz = f_mhz * 1e-3
+        n = P.shape[0]
+        phi = np.mod(P[:, 4], 360.0)           # the same for every period
+        # evenly over the arrival phases: the start then depends neither on
+        # the order of the particles nor much on which of them are taken
+        pick = np.lexsort((P[:, 0], phi))
+        if n > START_SAMPLE:
+            pick = pick[np.linspace(0, n - 1, START_SAMPLE).astype(np.int64)]
+        phi = phi[pick]
+        gain = w_exit - w_in                   # of the reference particle
+        start = 0.0
+        for with_sc in (False, True, True):
+            sc = (PeriodicTrainSpaceCharge(
+                q * n / pick.size, wavelength, nx=32, nz_min=16, nz_max=64,
+                cells_per_sigma_z=3.0, grid_tol=0.05, z_from=0.0)
+                if with_sc else None)
+            phi_in = start + np.mod(phi - start, 360.0)
+            X, Y, Z, t0 = _at_common_time(P[pick], xp[pick], yp[pick],
+                                          vz[pick], phi_in, f_ghz)
+            # until the bunch is out (who is still inside is behind it)
+            tdt = TimeDomainTracker(
+                fmap, el, freq_mhz=f_mhz, mass_mev=mass, charge=charge,
+                steps_per_period=self.steps, space_charge=sc,
+                sc_every=2 * self.sc_every,
+                t_max_ns=1.1 * t_exit + 6.0 / f_ghz - t0)
+            res = tdt.run(X, Y, Z, ux[pick], uy[pick], uz[pick], t0,
+                          np.array([z_len]),
+                          should_abort=self.tr._should_abort)
+            th = 2.0 * math.pi * f_ghz * res.rec[0, :, 4]
+            if gain > 0.1 * w_in:
+                # captured: not behind by half the energy gain, the limit
+                # of the statistics (_behind_planes)
+                th[res.rec[0, :, 5] < w_exit - 0.5 * gain] = np.nan
+            out = np.isfinite(th)
+            if not out.any():
+                break
+            core = math.atan2(float(np.mean(np.sin(th[out]))),
+                              float(np.mean(np.cos(th[out]))))
+            found = self._period_start(phi_in, np.degrees(th - core))
+            if found is None:
+                break
+            last, start = start, float(np.mod(found, 360.0))
+            if with_sc and abs((start - last + 180.0) % 360.0 - 180.0) < 20.0:
+                break
+        return start
+
+    @staticmethod
+    def _period_start(phi_in, d_exit):
+        """Start (deg) of the 360 deg of arrival phase that belong to one
+        bunch; None when no particle is captured.
+
+        ``phi_in`` arrival phases (deg), ``d_exit`` exit phases less the
+        bunch core's (deg; NaN if lost).  A particle captured k buckets
+        after the main one is the main bunch's particle when it arrives k
+        periods earlier: psi = phi_in - 360 k.  The bunches overlap at the
+        cut; the start leaves as many of the bunch's particles in front of
+        it as from 360 deg after it on: the median of all psi and
+        psi - 360.  Where captured particles are missing between the two
+        ends of the period, that is the middle of the gap."""
+        out = np.isfinite(d_exit)
+        r = np.round(d_exit[out] / 360.0)
+        cap = np.abs(d_exit[out] - 360.0 * r) < 120.0
+        if not cap.any():
+            return None
+        vals, counts = np.unique(r[cap], return_counts=True)
+        k = r - vals[np.argmax(counts)]
+        cap &= np.abs(k) <= 1                       # not the stragglers
+        psi = np.asarray(phi_in, float)[out][cap] - 360.0 * k[cap]
+        return float(np.median(np.concatenate([psi, psi - 360.0])))
 
     @staticmethod
     def _bucket_periods(phi_in, d_exit):
@@ -789,6 +911,7 @@ class RfqTdDriver:
             beam.record_loss(pid, s_loss, element.name)
 
     def _load_plane(self, run: _ChainRun, p: int) -> None:
+        from linac_gen.diagnostics.recorder import stat_particles
         beam = self.tr.beam
         ok = run.crossed[p]
         ids = run.alive_in[ok]
@@ -802,6 +925,11 @@ class RfqTdDriver:
             if ex is None or ex.shape != beam.lost.shape:
                 ex = beam.stats_excluded = np.zeros(beam.lost.shape, bool)
             ex[run.behind_pid[out]] = True
+        # the period the bunch is in, for the statistics: periodic_phase
+        # folds the beam about the reference before they are recorded
+        shown = stat_particles(beam, one_period=False)
+        beam.stats_phase_near = (float(np.median(shown[:, 4])) if len(shown)
+                                 else None)
         if p <= int(run.exit_idx[0]) and getattr(self.tr, "_periodic_phase",
                                                   False):
             # the tracker folds a bunch train from the element after the

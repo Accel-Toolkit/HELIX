@@ -648,6 +648,7 @@ class Tracker:
         # RFQ solver (StepConfig.rfq_solver, "auto" resolved): the
         # time-domain driver validates before anything is tracked
         self._rfq_td = None
+        self.beam.stats_one_period = False
         from linac_gen.elements.rfq_cell import RfqCell
         if any(isinstance(e, RfqCell) for e in self.lattice.elements):
             from linac_gen.rfq_td.chain import resolve_rfq_solver
@@ -681,9 +682,14 @@ class Tracker:
             if self._should_abort is not None and self._should_abort():
                 self.aborted = True
                 return self.recorder
-            if self._rfq_td is not None and self._rfq_td.owns(element):
-                self._rfq_td.note_entry(
-                    element, getattr(self.beam, "continuous", False))
+            if self._rfq_td is not None:
+                # inside the RFQ the statistics count every particle in one
+                # RF period (diagnostics.recorder.stat_particles)
+                inside = self._rfq_td.owns(element)
+                self.beam.stats_one_period = inside
+                if inside:
+                    self._rfq_td.note_entry(
+                        element, getattr(self.beam, "continuous", False))
             # DC → bunched transition: the first RF bunching element seen
             # by a continuous beam flips the flag.  From this element on,
             # SC dispatches to the normal PIC path and longitudinal
@@ -725,6 +731,9 @@ class Tracker:
             except Exception as exc:
                 from linac_gen.rfq_td.tracker import Aborted
                 if isinstance(exc, Aborted):
+                    # stopped in the time loop: the beam is still the one
+                    # in front of the RFQ
+                    self.beam.stats_one_period = False
                     self.aborted = True
                     return self.recorder
                 raise

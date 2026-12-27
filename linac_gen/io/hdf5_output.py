@@ -771,6 +771,7 @@ def save_results_hdf5(recorder, filepath: str, beam_config=None,
         # results dump cleanly to HDF5 without an AttributeError.
         snaps = getattr(recorder, "_snapshots", None) or {}
         masks = getattr(recorder, "_snapshot_masks", None) or {}
+        one_period = getattr(recorder, "_snapshot_one_period", None) or ()
         if snaps:
             parts = f.create_group("particles")
             for i, (s_pos, (particles, ref_state)) in enumerate(
@@ -783,6 +784,11 @@ def save_results_hdf5(recorder, filepath: str, beam_config=None,
                 mask = masks.get(s_pos)
                 if mask is not None:
                     grp.create_dataset("lost", data=np.asarray(mask, dtype=bool))
+                if s_pos in one_period:
+                    # inside a time-domain RFQ: the run's statistics count
+                    # every particle in the RF period around the bunch; the
+                    # phases here are as tracked
+                    grp.attrs["stats_one_rf_period"] = True
                 grp.attrs["s"]     = s_pos
                 grp.attrs["w_kin"] = ref_state.w_kin
                 grp.attrs["phi_s"] = ref_state.phi_s

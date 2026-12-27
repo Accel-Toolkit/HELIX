@@ -44,14 +44,14 @@ cross-check cards.
 | | RFQ solver | transmission | exit energy |
 |---|---|---|---|
 | no space charge | time domain (the default) | 91.1 % | 1.913 MeV ± 27 keV |
-| 15 mA, 32³ adaptive PIC | time domain (the default) | 84.8 % | 1.917 MeV ± 22 keV |
+| 15 mA, 32³ adaptive PIC | time domain (the default) | 85.7 % | 1.918 MeV ± 22 keV |
 | no space charge | per cell | 80.8 % | 1.899 MeV ± 28 keV |
 | 15 mA, 32³ adaptive PIC | per cell | 76.0 % | 1.898 MeV ± 26 keV |
 
 Exit energy: mean ± rms of the accelerated particles (above 0.9 of the
 reference energy).  With the per-cell model every surviving particle
 is accelerated; the time-domain solver also brings a few unaccelerated
-particles to the exit (0.3 % of the beam without space charge, 1.1 % at
+particles to the exit (0.3 % of the beam without space charge, 0.8 % at
 15 mA).  They count in the transmission, but by default not in the
 recorded rms sizes, emittances and energy spread (see
 [statistics of the accelerated beam](../03_elements/20_rfq_time_domain.md#physics)).
@@ -84,7 +84,8 @@ vanes from the `RFQ_CELL` cards; its first run builds their field map
   project file. An RFQ makes one bunch per RF period while the
   simulation seeds one period, so without it the particles space
   charge pushes across a bucket boundary sit a full spacing away and
-  inflate every reported σ_φ and ε_z. Set it `false` in
+  inflate the σ_φ and ε_z reported behind the RFQ, with the per-cell
+  model also inside it. Set it `false` and `rfq_solver` to `cells` in
   `rfq_demo.lgproj` to see the difference.
 * **Space charge through an RFQ** — the 15 mA row above, the hardest
   place for the PIC path (tight bore, strong bunching).
