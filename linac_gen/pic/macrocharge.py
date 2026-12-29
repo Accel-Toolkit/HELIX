@@ -8,7 +8,11 @@ TraceWin-validated (production PIC vs TraceWin partran benchmarks):
 - ``f_bunch`` is the **bunch repetition frequency** — frozen at beam
   creation (``Beam.bunch_frequency``).  It is NOT the local RF clock:
   a FREQ card doubles ``ref.frequency`` mid-machine while the physical
-  bunch rate is unchanged (every other bucket is empty).
+  bunch rate is unchanged (every other bucket is empty).  A beam created
+  CONTINUOUS has no bunches yet: the first RF makes one in each of its
+  periods and sets the rate to its clock (a harmonic buncher to that of the
+  main RF behind it), unless it was stated
+  (``tracking.tracker.first_rf_step``).
 - Dividing by the **launched** count (not the alive count) keeps each
   macroparticle's charge fixed when particles are lost, so the total
   transported charge decays with transmission — the physical picture.

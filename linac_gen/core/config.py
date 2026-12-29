@@ -34,7 +34,8 @@ class BeamConfig:
     # (sub-harmonic trains, segmented workflows started mid-linac at a
     # higher-frequency section, multibunch/pulse studies).  Design
     # note anticipated in io/tracewin_dst.py (segmented-workflow
-    # caveat) — this field is that fix.
+    # caveat) — this field is that fix.  A continuous beam takes its
+    # rate from the first RF, unless it is stated here.
     bunch_frequency_MHz: float = 0.0
     n_particles: int = 10000
     distribution: str = "waterbag"
@@ -241,7 +242,8 @@ class SpaceChargeConfig:
     solver: str = "fft"
     grid_extent: float | None = None
     shape_order: int = 1
-    # "fixed": grid sized from the beam at the first kick and kept;
+    # "fixed": grid sized from the beam at the first kick and kept (its length
+    # goes with a continuous beam that the first RF cuts: PicSolver.period_of);
     # "adaptive": grid resized to the beam at every kick.
     grid_mode: str | None = None
     # FFT backend for the Poisson solver.  "auto" picks GPU (cupy) when

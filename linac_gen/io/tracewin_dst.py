@@ -285,8 +285,9 @@ def warn_if_nonstandard_dst_header(beam) -> bool:
     """Warn when this beam's ``.dst`` header will not match TraceWin's.
 
     Returns True when a warning was issued.  Only fires downstream of a
-    frequency jump, where ``bunch_frequency`` (pinned at beam creation)
-    and ``ref.frequency`` (the live RF clock) have diverged.
+    frequency jump, where ``bunch_frequency`` (pinned at beam creation, a
+    continuous beam's by the first RF) and ``ref.frequency`` (the live RF
+    clock) have diverged.
 
     NOT fixed by simply writing ``bunch_frequency``: the phase column
     would then be local-clock degrees under a bunch-rate label, which

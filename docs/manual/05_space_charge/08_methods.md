@@ -48,7 +48,9 @@ method's own defaults and can be changed without leaving the method.
 
 * **Fixed grid**: the grid is sized from the beam at the first
   space-charge kick and kept for the rest of the run (its Green's
-  function is built once).
+  function is built once), unless the
+  [first RF](04_dc_mode.md#the-rf-frequency-and-the-charge) changes the
+  length of a continuous beam or a `HELIX_SC_GRID` card asks for another.
 * **Adaptive grid**: the grid is resized to ±extent·σ at every kick, so
   the cells keep the same size relative to the beam (its Green's
   function is rebuilt whenever the cell spacing changes).

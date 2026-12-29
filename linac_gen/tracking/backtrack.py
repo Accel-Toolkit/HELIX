@@ -88,28 +88,37 @@ Invertibility limits (documented, guarded)
   forward beam was DC upstream of the first bunching element — the
   backward walk then flips ``beam.continuous`` there, mirroring the
   forward flip, so the space-charge undo dispatches to the DC kernel
-  upstream.  A beam still flagged continuous downstream of a bunching
-  element is refused as inconsistent input.
+  upstream.  What changed in front of the first RF (one of its periods, with
+  the charge of one: ``tracker.first_rf_step``) is undone as well, without
+  the assertion too for a beam straight from a run through the line, which
+  knows it (``Beam.bunching``).  Of a beam that HELIX has not seen (of a file,
+  or in a new ``Beam``) the assertion says that its bunches have the rate of
+  the first RF, unless another one was given or stated.  A line may begin
+  behind the lens or the switched-off cavity at which the treatment as a
+  continuous beam ended: the beam, or a copy of its reference particle from
+  there, says so (:func:`_as_it_came`).  A beam still flagged continuous
+  downstream of a bunching element is refused as inconsistent input.
 * LatticeCommands are skipped (their effects live in the replay table).
 """
 from __future__ import annotations
 
 import math
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
+from linac_gen.core import bunching
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.core.track_state import TrackState
 from linac_gen.diagnostics.recorder import DiagnosticRecorder
 from linac_gen.elements.base import (
     FieldMapElement, PassiveElement, ThinKickElement, TransferMapElement,
 )
-from linac_gen.elements.lattice_commands import LatticeCommand
+from linac_gen.elements.lattice_commands import Freq, LatticeCommand
 from linac_gen.tracking.tracker import (
     FieldMapStep, _is_rf_bunching_element, field_map_bundle_sizes,
-    field_map_reference_states, field_map_step_counts,
+    field_map_reference_states, field_map_step_counts, first_rf_step,
     load_reference_state, restart_field_map_walk,
     tracks_reference_on_tracker_schedule,
 )
@@ -149,6 +158,14 @@ class BoundaryState:
     rf_shift: float = 0.0    # deg, SET_BEAM_PHASE_ERROR's RF shift in force here
     rf_rephase: float = 0.0  # deg, and its correction
     f_beam: float = 0.0      # MHz, the input beam's frequency (0: the frequency)
+    unbunched: float = 0.0   # MHz, of a beam injected continuous: Bunching.unbunched here
+
+    @property
+    def rf_bunched(self) -> bool:
+        """True where RF has bunched a beam injected continuous: a bunching
+        element lies upstream, and not only electrostatic lenses and cavities
+        that are switched off."""
+        return self.rf_seen and not self.unbunched
 
     def make_ref(self, species) -> ReferenceParticle:
         ref = ReferenceParticle(species=species, w_kin=self.w_kin,
@@ -204,7 +221,6 @@ def build_replay_table(lattice, entrance_ref: ReferenceParticle, *,
     ref = entrance_ref.copy()
     state = TrackState(ref=ref)
     sc_factor = 1.0
-    rf_seen = False
 
     table: list[BoundaryState] = []
     for i in range(end + 1):
@@ -212,12 +228,9 @@ def build_replay_table(lattice, entrance_ref: ReferenceParticle, *,
         table.append(BoundaryState(
             index=i, s=ref.s, w_kin=ref.w_kin, phi_s=ref.phi_s,
             frequency=ref.frequency, clock=ref._clock, sc_factor=sc_factor,
-            rf_seen=rf_seen, rf_shift=ref.rf_shift, rf_rephase=ref.rf_rephase, f_beam=ref.f_beam,
+            rf_seen=False, rf_shift=ref.rf_shift, rf_rephase=ref.rf_rephase, f_beam=ref.f_beam,
             element_name=getattr(element, "name", "?"),
         ))
-        if _is_rf_bunching_element(element):
-            rf_seen = True
-
         if isinstance(element, LatticeCommand):
             element.apply_command(state)
             continue
@@ -253,11 +266,125 @@ def build_replay_table(lattice, entrance_ref: ReferenceParticle, *,
 
     table.append(BoundaryState(
         index=end + 1, s=ref.s, w_kin=ref.w_kin, phi_s=ref.phi_s,
-        frequency=ref.frequency, clock=ref._clock, sc_factor=sc_factor, rf_seen=rf_seen,
+        frequency=ref.frequency, clock=ref._clock, sc_factor=sc_factor, rf_seen=False,
         rf_shift=ref.rf_shift, rf_rephase=ref.rf_rephase, f_beam=ref.f_beam,
         element_name="EXIT",
     ))
-    return table
+    return _with_the_beam(lattice, table, ref.species)
+
+
+def _with_the_beam(lattice, table: list[BoundaryState], species, rf_seen: bool = False,
+                   unbunched: float = 0.0) -> list[BoundaryState]:
+    """The table with ``rf_seen`` and ``unbunched`` of a beam that is a continuous
+    one at the entrance of the line, and one period of the clock there; or, where
+    the line begins behind an electrostatic lens or a cavity that is switched off
+    (``rf_seen``), one period of ``unbunched`` [MHz]."""
+    rows: list[BoundaryState] = []
+    for row in table:
+        rows.append(replace(row, rf_seen=rf_seen, unbunched=unbunched))
+        if row is table[-1]:
+            break
+        element = lattice.elements[row.index]
+        if not rows[-1].rf_bunched:
+            unbunched = first_rf_step(element, lattice, row.make_ref(species),
+                                      unbunched, not rf_seen).unbunched
+        rf_seen = rf_seen or _is_rf_bunching_element(element)
+    return rows
+
+
+def _as_it_came(elements, table: list[BoundaryState], beam, its, first_rf: int | None,
+                came, dc_upstream: bool) -> tuple[bool, float]:
+    """``rf_seen`` and ``unbunched`` at the entrance of the line, of a beam that was
+    injected continuous.  The line may be the second part of one, and the beam
+    then something else there than what :func:`build_replay_table` takes it for.
+
+    The beam knows of which frequency it is one period at the exit, if no RF has
+    bunched it yet, or was at the entrance of the RF ``first_rf`` of this line that
+    did; and where its treatment as a continuous beam ended, in this line or in
+    front of it (``its``).  From the one place back to the entrance only a FREQ card
+    changes the period, and only while it is a continuous beam.  For a beam that no
+    run has brought here (``its``: None) the reference particle of the entrance
+    tells, if it is a copy from there.  Where a script has set or cleared the flag on
+    the way, its caller tells (``dc_upstream``: allow_dc_crossing), or what it is
+    known to have been there (``came``: :func:`bunching.at_entrance`)."""
+    n = len(table) - 1
+    place, there = came if came[1] and came[1].first_rf is None else (None, None)
+    behind_a_lens = there is not None and place.continuous is False
+    if its and its.first_rf is None and not table[n].rf_bunched:
+        i, period = n, its.unbunched or table[n].clock or table[n].frequency
+    elif its and its.came_as and first_rf is not None:
+        i, period = first_rf, its.came_as
+    else:
+        return behind_a_lens, there.unbunched if there else 0.0
+    end = next((k for k in range(n) if _is_rf_bunching_element(elements[k])), n)
+    off = its.dc_end[0] - (table[n].s - table[end].s) if its.dc_end else -math.inf
+    if end == n:
+        dc = beam.continuous
+    elif off > -1e-3:
+        dc = off < 1e-3 and its.dc_end[1] == getattr(elements[end], "name", "")
+    else:
+        dc = True
+    dc = dc and (dc_upstream or came[0] is None or came[0].continuous)
+    clock = [row.clock or row.frequency for row in table]
+    for k in range(min(i, end)):
+        if dc and isinstance(elements[k], Freq):
+            period *= clock[k] / clock[k + 1]
+    return not dc, 0.0 if dc and abs(period - clock[0]) <= 1e-9 * clock[0] else period
+
+
+def _behind_the_first_rf(lattice, table: list[BoundaryState], species,
+                         stated: float = 0.0) -> bunching.Bunching:
+    """What the line tells of a beam that was injected continuous, at its exit
+    behind the first RF: which that is, and of which frequency [MHz] the particles
+    are one period; 0.0: no RF has bunched it.  ``stated``: its bunch rate, if one
+    was stated."""
+    for entry, exit_ in zip(table, table[1:], strict=False):
+        if exit_.rf_bunched:
+            element, came_as = lattice.elements[entry.index], entry.unbunched or entry.clock or entry.frequency
+            step = first_rf_step(element, lattice, entry.make_ref(species),
+                                 entry.unbunched, not entry.rf_seen, stated)
+            rate = step.rate or came_as
+            return bunching.Bunching(
+                first_rf=(table[-1].s - entry.s, getattr(element, "name", "")),
+                rate=rate, piece=rate, came_as=came_as)
+    return bunching.Bunching()
+
+
+def _if_it_was_continuous(lattice, table: list[BoundaryState], beam, species,
+                          start: int, end: int, came) -> str:
+    """Why the way back through ``elements[start..end]`` would be another one for
+    a beam that was injected continuous than for a bunch, in words; "": it would
+    be the same.  A FREQ card leaves Δφ of a continuous beam alone and scales
+    that of a bunch, up to the electrostatic lens or the first RF that ends its
+    treatment as a continuous one; and the first RF cuts one of its periods out of
+    a continuous beam that comes to it as one period of another frequency
+    (:func:`first_rf_step`).  ``came``: what is known of the beam at the entrance
+    of the line (:func:`bunching.at_entrance`)."""
+    elements = lattice.elements
+    what = _as_it_came(elements, table, beam, None, None, came, True)
+    rows = _with_the_beam(lattice, table, species, *what) if what != (False, 0.0) else table
+    card, a = False, table[start].clock
+    for i in range(start, end + 1):
+        entry = rows[i]
+        if entry.rf_bunched:
+            break
+        step = first_rf_step(elements[i], lattice, entry.make_ref(species),
+                             entry.unbunched, not entry.rf_seen, beam.stated_rate)
+        b = rows[i + 1].clock
+        if step.cut != 1.0 or step.is_rf and card:
+            if a != b:
+                return (f"the RF clock changes from {a:g} to {b:g} MHz up to the "
+                        "first RF bunching element")
+            if step.cut != 1.0:
+                return ("a continuous beam comes to the first RF bunching element "
+                        f"as one period of {step.cut * step.rate:g} MHz, and that "
+                        f"makes bunches of {step.rate:g} MHz")
+            return ("the RF clock changes on the way to the first RF bunching "
+                    "element")
+        card = card or (not entry.rf_seen and isinstance(elements[i], Freq)
+                        and b != entry.clock)
+    return ("the RF clock changes in front of an electrostatic lens or a cavity "
+            "that is switched off" if card and rows[end + 1].rf_seen else "")
 
 
 def _invert(M: np.ndarray, element_name: str) -> np.ndarray:
@@ -306,7 +433,8 @@ class _Backtracker:
     def __init__(self, lattice, beam, table, *, start, end,
                  pic_solver=None, recorder=None, record_substeps=False,
                  progress_callback=None, should_abort=None,
-                 dc_upstream=False, field_map_mode="rk4"):
+                 dc_upstream=False, injected_dc=False, bunched_here=False,
+                 field_map_mode="rk4", came_with=0.0, cleared=False, unseen=False):
         self.lattice = lattice
         self.beam = beam
         self.table = table
@@ -329,6 +457,14 @@ class _Backtracker:
         self._progress_callback = progress_callback
         self._should_abort = should_abort
         self._dc_upstream = dc_upstream
+        # the first RF of this line bunched the beam, which was injected
+        # continuous; whether or not the walk takes it for a continuous one
+        # upstream of the first bunching element (dc_upstream)
+        self._injected_dc = injected_dc
+        self._bunched_here = bunched_here            # that RF did, as the beam itself knows
+        self._came_with = came_with                  # Bunching.piece at the entrance, if no RF of this line has changed it
+        self._cleared = cleared                      # a script took the flag of a continuous beam away in front of the first RF
+        self._unseen = unseen                        # no run has brought it to where the walk begins
         self._sc_factor = 1.0
         # how often each element object appears in the lattice (_weights_push)
         self._element_count: dict = {}
@@ -343,6 +479,16 @@ class _Backtracker:
 
     # ------------------------------------------------------------------
     def run(self) -> DiagnosticRecorder:
+        # The solver keeps what the last forward run told it: that counts for
+        # the next beam that HELIX has not seen.
+        told = getattr(self.pic_solver, "period_of", None)
+        try:
+            return self._run()
+        finally:
+            if told is not None:
+                self.pic_solver.period_of = told
+
+    def _run(self) -> DiagnosticRecorder:
         # Same refusal as backtrack_distribution, repeated here because
         # this class is also driven directly (tests, Simulation
         # internals) and the fold is no more invertible on that path.
@@ -368,6 +514,35 @@ class _Backtracker:
         # a beam from the end of a time-domain RFQ: no such RFQ on the way back
         self.beam.stats_one_period = False
         exit_state = self.table[self.end + 1]
+        if self._injected_dc and exit_state.unbunched:
+            self.beam.follow_clock(exit_state.unbunched)
+        # Of which frequency the particles are one period behind the first RF:
+        # the line tells it; or the entrance, if there is no RF; of a beam that
+        # HELIX has not seen, and of which neither is known, the run that used
+        # the solver last.
+        behind, cut, its = 0.0, 0.0, self.beam.bunching
+        if self._injected_dc and self._bunched_here and its.came_as and its.piece:
+            behind, cut = its.piece, its.came_as / its.piece         # (the beam knows both itself)
+        elif self._injected_dc:
+            behind = _behind_the_first_rf(self.lattice, self.table, species, self.beam.stated_rate).piece
+        elif self._came_with and not (its and its.piece):
+            behind = self._came_with
+        elif (self._unseen or not (its or self.beam.tracked)) and not (its and (its.piece or its.by_looks)):
+            behind = getattr(self.pic_solver, "period_of", 0.0)
+            fitted = [getattr(one, "_fitted", None) for one in (
+                self.pic_solver, getattr(self.pic_solver, "_train_solver", None))]
+            if not behind and any(f and f[2] for f in fitted):
+                warnings.warn(
+                    "the grid of this space-charge solver was fitted to a "
+                    "continuous beam, its last run was that of a bunch: this "
+                    "beam, which HELIX has not seen, is taken for a bunch too.  "
+                    "If it was injected continuous, pass allow_dc_crossing=True; "
+                    "with a part of a line that begins behind the first RF, "
+                    "also a copy of the reference particle that the beam had "
+                    "there (beam.ref.copy()).",
+                    BacktrackWarning, stacklevel=4)
+        if behind and its and its.first_rf and not its.piece:
+            bunching.note(self.beam, piece=behind)   # (it goes on from the entrance with that)
         self.recorder.record(self.beam, exit_state.s, element_name="INPUT")
 
         for done, i in enumerate(range(self.end, self.start - 1, -1)):
@@ -380,7 +555,20 @@ class _Backtracker:
             # entrance boundary (SpaceChargeComp acts from its position
             # onward in a forward run).
             self._sc_factor = entry.sc_factor
+            bunching.tell(self.beam, self.pic_solver, (
+                behind if exit_.rf_bunched or not self._injected_dc
+                else exit_.unbunched or exit_.clock or exit_.frequency))
             self._untrack_element(element, entry, exit_, species)
+            # No RF had bunched the beam yet in front of this element: undo
+            # what the first one changed there.
+            step = None
+            if self._injected_dc and not entry.rf_bunched:
+                step = first_rf_step(element, self.lattice,
+                                     entry.make_ref(species), entry.unbunched,
+                                     not entry.rf_seen, self.beam.stated_rate)
+                by = cut if exit_.rf_bunched and cut else step.cut
+                if by != 1.0:
+                    self.beam.particles[self.beam.alive_mask, 4] /= by
             # Restore the design entrance reference for this element —
             # never advance a ref backwards.
             self.beam.ref = entry.make_ref(species)
@@ -399,6 +587,10 @@ class _Backtracker:
                 # tests only the marker, never ``continuous``.
                 self.beam.bunch_train = False
                 self.beam.bunch_train_frequency = 0.0
+            if step is not None:
+                self._unbunched_again(entry, exit_)
+            elif self.beam.bunching is not None:
+                bunching.note(self.beam, entry.s - exit_.s)
             if self._progress_callback is not None:
                 try:
                     self._progress_callback(entry.s, done + 1, n_total)
@@ -413,6 +605,20 @@ class _Backtracker:
         return self.recorder
 
     # ------------------------------------------------------------------
+    def _unbunched_again(self, entry, exit_) -> None:
+        """The beam at ``entry``, where no RF had bunched it yet: a continuous
+        one, or a bunch, the piece of one period (``Bunching.unbunched``), in
+        a train of such; with the charge of that period."""
+        beam = self.beam
+        period = entry.unbunched or entry.clock or entry.frequency
+        beam.follow_clock(period)
+        if beam.bunch_train and abs(                             # (within 1 %: a detuned cavity)
+                beam.bunch_train_frequency / period - 1.0) > 0.01:
+            beam.bunch_train_frequency = period
+        what = {} if entry.rf_seen else dict(dc_end=None)
+        bunching.note(beam, entry.s - exit_.s, first_rf=None, piece=period,
+                      unbunched=entry.unbunched if beam.continuous else period, **what)
+
     def _untrack_element(self, element, entry, exit_, species) -> None:
         if isinstance(element, LatticeCommand):
             # Ref-state effects live in the replay table — but Freq is the
@@ -420,11 +626,17 @@ class _Backtracker:
             # the card), which a ref-only table cannot carry.  Undo it here
             # or the exact-closure contract silently degrades on every
             # FREQ-jump deck (×2 Δφ error across a 162.5→325 boundary).
-            from linac_gen.elements.lattice_commands import Freq as _Freq
-            if (isinstance(element, _Freq)
+            # A beam that was continuous there kept its phases, a bunch that
+            # a script had flagged did not.  Where a script took the flag away
+            # in front of the first RF, the particles tell on which side of the
+            # card: if one period of the clock behind it, they came as a beam.
+            kept = self._injected_dc and (
+                self.beam.continuous or not entry.rf_seen)
+            if self._cleared and self.beam.continuous:
+                kept = bunching.may_be_one_period(self.beam, exit_.clock)
+            if (isinstance(element, Freq)
                     and entry.frequency > 0 and exit_.frequency > 0
-                    and exit_.frequency != entry.frequency
-                    and not getattr(self.beam, "continuous", False)):
+                    and exit_.frequency != entry.frequency and not kept):
                 alive = self.beam.alive_mask
                 self.beam.particles[alive, 4] *= (
                     entry.frequency / exit_.frequency)
@@ -1146,11 +1358,26 @@ def backtrack_distribution(lattice, beam,
     entrance_ref :
         The DESIGN reference at the lattice entrance (element 0) — the
         machine's fields and phases are evaluated on its forward replay.
+        Where the line is a part of one, kept as a lattice of its own, that
+        begins behind the first RF, or behind an electrostatic lens or a
+        switched-off cavity in front of it, a copy of the beam's own one from
+        there (``beam.ref.copy()``) says what the beam was: a bunch, and of
+        which rate, or which piece of the continuous beam.
+    allow_dc_crossing :
+        The beam was injected continuous.  It is one again upstream of the
+        first bunching element; and the bunches of a beam that HELIX has not
+        seen have the rate of the line's first RF, unless another one was
+        given or stated.  (Where the line is a part that begins behind the
+        first RF only the ``entrance_ref`` says so: without that copy the
+        first RF of the part is taken for the first of all.)
     sc_config / pic_solver :
         Space-charge configuration.  Prefer passing the FORWARD run's
         ``pic_solver`` instance when undoing a run you just made — with
         ``grid_mode="fixed"`` its frozen grid is then reused and the SC
-        undo is exact.  When only ``sc_config`` is given and it has
+        undo is exact (of a beam that was injected continuous and that HELIX
+        has not seen, with ``allow_dc_crossing=True``, also behind the first
+        RF: the grid is as long as the first RF of the line says then).
+        When only ``sc_config`` is given and it has
         ``grid_mode="fixed"``, the backward solver falls back to
         per-kick adaptive grids (warned): the forward frozen grid
         derives from the distribution being reconstructed and cannot be
@@ -1238,15 +1465,74 @@ def backtrack_distribution(lattice, beam,
     # of the first bunching element: the walk then flips the flag there
     # (mirroring the forward flip position) so the SC undo uses the DC
     # kernel upstream.
-    crosses_dc = table[start].rf_seen != table[end + 1].rf_seen
     if getattr(beam, "continuous", False) and table[end + 1].rf_seen:
         raise ValueError(
             "the supplied beam is flagged continuous (DC) but the range "
             "end lies downstream of an RF bunching element — a forward "
             "run would have bunched it there.  Check the beam/lattice "
             "pairing (or clear beam.continuous).")
+    given, length = beam._rate_is == "given", table[end + 1].s - table[0].s
+    unseen = bunching.take_up(beam, injected_dc=allow_dc_crossing, back=True)
+    ran = beam.bunching is not None and not unseen
+    # Was the beam injected continuous?  Asserted by the caller (for an exit
+    # behind a bunching element), or known from the beam itself: still
+    # continuous, behind an electrostatic lens or a cavity that is switched
+    # off, or bunched by RF as far back as this line has its first.
+    first_rf = next((i for i in range(start, end + 1)
+                     if table[i + 1].rf_bunched and not table[i].rf_bunched),
+                    None)
+    came = bunching.at_entrance(beam, entrance_ref, length, {
+        getattr(e, "name", "") for e, row in zip(elements, table[1:], strict=False)
+        if row.s - table[0].s < 1e-3 and _is_rf_bunching_element(e)}, ran)
+    rf = bunching.bunched_in_front(came[1])
+    if rf and unseen:
+        if allow_dc_crossing:
+            bunching.behind_the_first_rf(beam, came[1].rate, given, entrance_ref)
+        bunching.bunched_by(beam, came[1], length)
+    its_rf = beam.bunching.first_rf if beam.bunching is not None else None
+    bunched_here = (
+        first_rf is not None and its_rf is not None
+        and its_rf[1] == getattr(elements[first_rf], "name", "")
+        and abs(table[end + 1].s - table[first_rf].s - its_rf[0]) < 1e-3
+        and not (rf and rf[1] == its_rf[1]           # (two gaps of one name, both there)
+                 and abs(rf[0] + length - its_rf[0]) < 1e-3))
+    # The first RF is in front of this line: it is a bunch in all of it.  (Right
+    # in front: it has no length.)
+    in_front = (its_rf not in (None, bunching.BEFORE) and not bunched_here
+                and its_rf[0] - length > -1e-3)
+    whole = beam.bunching.by_flag if beam.bunching is not None else 0.0
+    if whole and allow_dc_crossing and not (in_front or table[end + 1].rf_bunched) \
+            and (not came[1].by_looks if came[1] else ran or table[end + 1].rf_seen):
+        # No RF has bunched it, a script has only cleared its flag: behind a lens
+        # it is the piece of the continuous beam that the caller says.
+        bunching.note(beam, first_rf=None, unbunched=whole, piece=whole)
+        its_rf = None
+    # (Not injected continuous for this line.  The caller's word counts for more
+    # than a guess.)
+    bunched_before = in_front or (
+        its_rf is not None and not (allow_dc_crossing and beam.bunching.told)
+        and (first_rf is None or its_rf == bunching.BEFORE))
+    injected_dc = not bunched_before and bool(
+        (allow_dc_crossing and table[end + 1].rf_seen)
+        or getattr(beam, "continuous", False)
+        or getattr(beam, "unbunched", 0.0) or bunched_here)
+    if injected_dc:
+        what = _as_it_came(elements, table, beam, beam.bunching if ran else None,
+                           first_rf if bunched_here else None, came,
+                           allow_dc_crossing)
+        if what != (False, 0.0):
+            table = _with_the_beam(lattice, table, entrance_ref.species, *what)
+        if table[end + 1].rf_bunched and allow_dc_crossing and beam.bunching.told:
+            bunching.behind_the_first_rf(
+                beam, _behind_the_first_rf(lattice, table, entrance_ref.species).rate,
+                given, entrance_ref)
+            if first_rf is None:                     # (the range begins behind it)
+                bunching.bunched_by(beam, _behind_the_first_rf(
+                    lattice, table, entrance_ref.species, beam.stated_rate))
+    crosses_dc = table[start].rf_seen != table[end + 1].rf_seen
     dc_upstream = False
     if allow_dc_crossing and crosses_dc \
+            and (not in_front or came[0] and came[0].continuous) \
             and not getattr(beam, "continuous", False):
         dc_upstream = True
         warnings.warn(
@@ -1255,13 +1541,24 @@ def backtrack_distribution(lattice, beam,
             "element and the space-charge undo switches to the DC "
             "kernel there, mirroring the forward flip.",
             BacktrackWarning, stacklevel=2)
-    elif crosses_dc and sc_config is not None:
+    elif crosses_dc and not in_front and sc_config is not None:
         warnings.warn(
             "the range crosses the first RF bunching element with space "
             "charge enabled — the undo assumes the beam was BUNCHED "
             "upstream too (3-D PIC kernel).  If the forward beam was DC "
             "there (LEBT-style front end), pass allow_dc_crossing=True.",
             BacktrackWarning, stacklevel=2)
+    elif (first_rf is not None or crosses_dc) \
+            and not (injected_dc or allow_dc_crossing or rf) \
+            and (its_rf == bunching.BEFORE and beam.bunching.told if its_rf
+                 else not beam.tracked) \
+            and (why := _if_it_was_continuous(
+                lattice, table, beam, entrance_ref.species, start, end, came)):
+        warnings.warn(
+            f"{why} — the undo assumes the beam "
+            "was BUNCHED upstream too, and keeps its length in time.  If the "
+            "forward beam was DC there (LEBT-style front end), pass "
+            "allow_dc_crossing=True.", BacktrackWarning, stacklevel=2)
 
     if sc_config is not None and getattr(sc_config, "csr_enabled", False):
         # CSR kicks cannot be undone (no backward CSR model): the
@@ -1413,8 +1710,14 @@ def backtrack_distribution(lattice, beam,
         lattice, beam, table, start=start, end=end, pic_solver=pic,
         recorder=recorder, record_substeps=record_substeps,
         progress_callback=progress_callback, should_abort=should_abort,
-        dc_upstream=dc_upstream, field_map_mode=field_map_mode)
-    rec = walker.run()
+        dc_upstream=dc_upstream, injected_dc=injected_dc,
+        bunched_here=bunched_here, field_map_mode=field_map_mode,
+        came_with=came[1].piece if came[1] and (ran or unseen) and not table[end + 1].rf_bunched else 0.0,
+        cleared=dc_upstream and not injected_dc and not (came[1] and came[1].first_rf), unseen=unseen)
+    try:
+        rec = walker.run()
+    finally:
+        bunching.leave(beam, undone=first_rf is not None, echo=True, unseen=unseen)
     # The space-charge configuration the walk ran with (a fixed-grid config
     # rebuilt from the exit distribution is walked on adaptive grids, see
     # above), for the results provenance.

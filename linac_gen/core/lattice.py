@@ -10,6 +10,10 @@ class Lattice:
         # Default step density -- overridden by ``PARTRAN_STEP`` when parsing
         # a TraceWin .dat file.
         self.step_config: StepConfig = StepConfig()
+        # Of a part of a line that is tracked on its own (the same element
+        # objects): the whole line.  The first RF of a continuous beam looks
+        # there for the RF behind it (tracking.tracker.first_rf_step).
+        self.part_of: Lattice | None = None
         # ErrorDef list parsed from TraceWin ERROR_* directives in the .dat
         # file (or attached programmatically).  ErrorStudy.run() reads this
         # alongside any user-added ``add_error`` calls.  Empty by default —

@@ -458,7 +458,7 @@ def create_beam(config: BeamConfig, seed: int = None) -> Beam:
     # segmented workflows, multibunch studies).
     _f_bunch = float(getattr(config, "bunch_frequency_MHz", 0.0) or 0.0)
     if _f_bunch > 0.0:
-        beam.bunch_frequency = _f_bunch
+        beam.state_rate(_f_bunch)
 
     # Input dispersion shear (generate path only — a loaded file is
     # authoritative as-is): x += disp_x·ΔW etc., applied BEFORE the

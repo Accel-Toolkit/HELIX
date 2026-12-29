@@ -165,6 +165,67 @@ def test_validate_says_where_particles_were_lost(tmp_path, capsys):
     assert n == back + again and back > 20 and again > 0
 
 
+def _dc_there_and_back(tmp_path, capsys, deck, *more, current="20", sc=True, n="2000"):
+    """Forward run of a continuous beam, exit .dst, way back across the first
+    RF and re-track (``--validate``): exit code, the four closures, messages."""
+    beam = ["--species", "proton", "--energy", "0.5", "--freq", "162.5", "--n-particles", n, "--seed", "3",
+            "--current", current, "--beam", "emit_nx=0.1", "--beam", "emit_ny=0.1", "--beam", "alpha_x=0",
+            "--beam", "alpha_y=0", "--beam", "beta_x=1", "--beam", "beta_y=1", "--beam", "emit_z=0"]
+    stated = [a for m in more if m.startswith("bunch_frequency_MHz") for a in ("--beam", m)]
+    more = [m for m in more if not m.startswith("bunch_frequency_MHz")]
+    assert main(["run", str(deck), "--mode", "mp", *beam, *stated, "--beam", "continuous=true", "--write-dst",
+                 "--out", str(tmp_path), "-q"]) == 0
+    capsys.readouterr()
+    rc = main(["backtrack", str(deck), "--dst", str(tmp_path / f"{deck.stem}_final.dst"), *beam, *stated, "--beam",
+               "continuous=false", *more, "--allow-dc-crossing", "--validate", *(["--sc-on"] if sc else []),
+               "--out", str(tmp_path), "-q"])
+    out = capsys.readouterr()
+    rels = [float(line.rsplit("rel=", 1)[1]) for line in out.out.splitlines() if "rel=" in line]
+    assert len(rels) == 4, out.out + out.err
+    return rc, max(rels), out.err
+
+
+@pytest.mark.parametrize("sc", [False, True], ids=["0 mA", "20 mA"])
+@pytest.mark.parametrize("first, front", [("FREQ 162.5\n", ""), ("FREQ 162.5\n", "FREQ 325\n"), ("FREQ 162.5\n", "FREQ 81.25\n"),
+                                          ("", "")], ids=["one frequency", "FREQ 325", "FREQ 81.25", "no card"])
+def test_validate_of_a_beam_that_was_continuous(tmp_path, capsys, first, front, sc):
+    """The re-track must end the continuous beam where the run does, and give
+    the gap one of its periods.  Up to 1.26.4 it kept the beam continuous: at
+    20 mA the energy spread came out 1-5 % off.  (A deck without any FREQ card
+    has its gaps at 352.21 MHz, whatever the beam's frequency.)"""
+    deck = tmp_path / "line.dat"
+    deck.write_text(f"{first}DRIFT 60 500\n{front}GAP 20000 -90 500 0 0 0 0 0 0 0\n" + "DRIFT 60 500\n" * 4 + "END\n")
+    rc, worst, err = _dc_there_and_back(tmp_path, capsys, deck, current="20" if sc else "0", sc=sc)
+    assert rc == 0, err
+    assert worst < (5e-3 if sc else 1e-9)      # (the re-track's grid is a fixed one)
+
+
+@pytest.mark.parametrize("rate", ["81.25", "325", "162.5"], ids=["a sub-harmonic", "the gap's", "the beam's own"])
+def test_validate_of_a_beam_that_was_continuous_with_a_stated_rate(tmp_path, capsys, rate):
+    """``bunch_frequency_MHz``: the re-track runs with the same charge as the
+    run (with the one of the file's frequency, sigma_W came out 19 % off)."""
+    deck = tmp_path / "line.dat"
+    deck.write_text("FREQ 162.5\nDRIFT 60 500\nFREQ 325\nGAP 20000 -90 500 0 0 0 0 0 0 0\n" + "DRIFT 60 500\n" * 4 + "END\n")
+    rc, worst, err = _dc_there_and_back(tmp_path, capsys, deck, f"bunch_frequency_MHz={rate}")
+    assert rc == 0, err
+    assert worst < 5e-3
+
+
+@pytest.mark.parametrize("first", ["0", "2", "3"], ids=["whole line", "from behind the lens", "from behind the card"])
+@pytest.mark.parametrize("card", ["FREQ 325\n", "FREQ 81.25\n"], ids=["FREQ 325", "FREQ 81.25"])
+def test_validate_with_an_electrostatic_lens(tmp_path, capsys, first, card):
+    """Also back to between the lens and the first RF, where the beam is no
+    longer treated as continuous but not bunched either: the re-track starts
+    with that beam."""
+    (tmp_path / "lens.esz").write_text("\n".join(["20 0.02", "1.0", *["1e-9"] * 21]) + "\n")
+    deck = tmp_path / "line.dat"
+    deck.write_text(f"FREQ 162.5\nFIELD_MAP 1 20 0 500 0 1.0 0 0 lens\nDRIFT 60 500\n{card}DRIFT 20 500\n"
+                    "GAP 20000 -90 500 0 0 0 0 0 0 0\nDRIFT 60 500\nEND\n")
+    rc, worst, err = _dc_there_and_back(tmp_path, capsys, deck, "--from-element", first, current="0", sc=False, n="500")
+    assert rc == 0, err
+    assert worst < 1e-9
+
+
 def test_validate_fails_when_the_re_track_loses_particles(tmp_path, capsys):
     deck, dst, _ = _drift_deck_and_exit_dst(tmp_path, 10)
     rc = main(["backtrack", str(deck), "--dst", str(dst), *_TW[:6],

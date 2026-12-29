@@ -55,7 +55,7 @@ Further `SpaceChargeConfig` knobs:
 | `boundary` | `"open"` | `open` | Poisson boundary condition — only open-BC (Hockney doubled-grid) is implemented; `"periodic"` is refused at validation (2026-07: it used to be accepted and silently ignored) |
 | `solver` | `"fft"` | `fft` | Poisson solver flavour (only FFT is implemented) |
 | `shape_order` | `1` | `1` | deprecated no-op — deposition order is chosen by `kernel` (`cic`/`tsc`); any value ≠ 1 warns |
-| `grid_mode` | `"fixed"` | `fixed` \| `adaptive` | `fixed` = grid frozen after the **first** kick; `adaptive` = grid re-sized to ±`grid_extent`·σ on **every** kick |
+| `grid_mode` | `"fixed"` | `fixed` \| `adaptive` | `fixed` = grid frozen after the **first** kick (behind a lens or a switched-off cavity its length changes with the beam's where the first RF [cuts one of its periods](04_dc_mode.md#the-rf-frequency-and-the-charge) out of it); `adaptive` = grid re-sized to ±`grid_extent`·σ on **every** kick |
 | `method` | `None` | a [method](08_methods.md) name, `custom`, `default` | names a whole combination of settings; after construction it names the method the settings match |
 | `green_build` | `"exact"` | `exact` \| `symmetric` | how the integrated Green's function is built: every vertex, or one octant mirrored (equal to rounding, about 5× faster; matters on adaptive grids) |
 | `grid_card` | `"apply"` | `apply` \| `ignore` \| `auto` | what a `HELIX_SC_GRID` card does; `auto` ignores it on an adaptive grid |

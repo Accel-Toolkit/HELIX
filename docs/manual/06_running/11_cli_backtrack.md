@@ -33,7 +33,7 @@ source modes:
 | `--write-dst` | path | — | write the reconstructed entrance distribution (mp) |
 | `--fieldmap-inverse` | `rk4` \| `linear` | `rk4` | field-map inverse: `rk4` undoes each forward integration step in closed form (round trips close at float round-off, ~1e-13); `linear` is the v1 inverted fitted-matrix path (~2 % closure through strong bunchers), kept for comparison |
 | `--validate` | flag | off | forward re-track the reconstruction and compare it with the supplied exit beam, particle for particle; exits non-zero if more than 5 % of the exit particles are lost in the re-track or a σ of the surviving particles is off by more than 5 % (mp) |
-| `--allow-dc-crossing` | flag | off | assert the beam was DC (continuous) upstream of the first RF bunching element |
+| `--allow-dc-crossing` | flag | off | assert the beam was DC (continuous) upstream of the first RF bunching element.  The exit beam itself is bunched: `--beam continuous=false` where the project's beam is continuous.  Its bunches have the rate of the line's first RF, unless `--beam bunch_frequency_MHz=…` states another |
 | `--energy-tolerance` | rel. | `1e-3` | warn when the exit beam's energy deviates from the design exit by more |
 | `--energy-hard-limit` | rel. | `5e-2` | refuse above this deviation |
 | `--sc-on` | flag | off | enable space charge on the backward walk |

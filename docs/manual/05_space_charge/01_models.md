@@ -60,13 +60,17 @@ For details see [PIC solver](02_pic_solver.md) and
 one isolated bunch — TraceWin's Partran semantics for a beam that is
 born bunched.  A beam injected DC and bunched in flight (an RFQ front
 end) is one period of an infinite train, and for it the 3-D bunched
-PIC deposits ±1 neighbour images: three copies shifted ±360° in phase
-on a grid with `nz` tripled, kicks gathered on the centre copy only
+PIC deposits ±1 neighbour images: three copies, one bunch period apart
+in phase (±360° where the RF runs at the bunch rate; whole RF periods,
+at least one, where another bunch rate than the train's is stated with
+`bunch_frequency_MHz`), on a grid with
+`nz` tripled, kicks gathered on the centre copy only
 (charge bookkeeping exact).  `SpaceChargeConfig.train_images`
 (default `None` = automatic) engages this whenever the beam carries
 `Beam.bunch_train` and its core phase spread (half the 16–84 %
 span) is ≥ 35°, releasing once it falls to ≤ 25° (hysteresis, so a
-loss-driven drift cannot toggle the solver).  `False` forces the
+loss-driven drift cannot toggle the solver); in an RF slower than the
+bunches come, these are degrees of the bunch period.  `False` forces the
 isolated solve; `True` overrides only the `Beam.bunch_train`
 eligibility check — the σφ hysteresis still gates engagement.
 ±2 images are omitted (their contribution scales as

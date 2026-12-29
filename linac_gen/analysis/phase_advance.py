@@ -898,16 +898,19 @@ def channel_phase_advance_matched(lattice, ref, period: PeriodicStructure,
     span_lat = Lattice()
     for e in lattice.elements[a0:b_end]:
         span_lat.add(e)
+    span_lat.part_of = lattice
     step_cfg = getattr(lattice, "step_config", None)
     if step_cfg is not None:
         span_lat.step_config = step_cfg
 
     init = dict(base_initial)
-    init["continuous"] = ms["continuous"]
+    init["continuous"], init["unbunched"] = ms["continuous"], ms["unbunched"]
     env = EnvelopeSolver(span_lat, ms["ref_entry"].copy(), init,
                          current=current,
                          initial_sigma=ms["sigma_entry"],
-                         bunch_frequency=ms["bunch_frequency"],
+                         # (the first RF sets it for a beam that none has bunched)
+                         bunch_frequency=(None if ms["continuous"] or ms["unbunched"]
+                                          else ms["bunch_frequency"]),
                          sc_factor=ms["sc_factor"],
                          phase_probe=True)
     # (ref_entry already holds the cards that set the reference)

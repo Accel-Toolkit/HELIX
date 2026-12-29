@@ -652,6 +652,7 @@ def find_sc_matched_input_twiss(lattice, ref, cell_start, cell_end,
     front_lat = Lattice()
     for e in elems[:cell_start]:
         front_lat.add(e)
+    cell_lat.part_of = front_lat.part_of = lattice
     step_cfg = getattr(lattice, "step_config", None)
     if step_cfg is not None:
         cell_lat.step_config = step_cfg
@@ -688,12 +689,21 @@ def find_sc_matched_input_twiss(lattice, ref, cell_start, cell_end,
         if key in base_initial:
             cell_initial[key] = float(base_initial[key]) * factor
 
-    def _run(sub, st, r=ref, initial=base_initial):
+    # the bunch rate of the cell's runs: the entrance's, which no card changes.  The first RF
+    # sets a continuous beam's: in the front, or in the cell (None: not given)
+    f_cell = float(ref.frequency)
+    if base_initial.get("continuous"):
+        front = EnvelopeSolver(front_lat, ref.copy(), dict(
+            base_initial, alpha_x=0.0, beta_x=1.0, alpha_y=0.0, beta_y=1.0), current=0.0)
+        front.run()
+        f_cell = None if front._continuous or front._unbunched else front._bunch_freq
+
+    def _run(sub, st, r=ref, initial=base_initial, f_bunch=None):
         init = dict(initial)
         init.update(alpha_x=st[0], beta_x=st[1], alpha_y=st[2], beta_y=st[3],
                     disp_x=st[4], disp_xp=st[5], disp_y=st[6], disp_yp=st[7])
         env = EnvelopeSolver(sub, r.copy(), init, current=current, sc_factor=sc_factor,
-                             bunch_frequency=float(ref.frequency)).run()
+                             bunch_frequency=f_bunch).run()
         return _state(np.asarray(env.sigma_matrix[-1]))
 
     # seed: zero-current cell betatron Twiss + periodic dispersion
@@ -711,7 +721,7 @@ def find_sc_matched_input_twiss(lattice, ref, cell_start, cell_end,
     damping = 0.5
     converged = False
     for _ in range(max_iter):
-        out = _run(cell_lat, state, ref_cell, cell_initial)
+        out = _run(cell_lat, state, ref_cell, cell_initial, f_cell)
         err = max(abs(o - s) / max(abs(s), 1e-3)
                   for o, s in zip(out, state))
         if err < tol:
@@ -1108,8 +1118,10 @@ def make_period_sigma_map(lattice, ref, period, current: float,
     SC included), and ``state`` carries ``ref_entry`` (ReferenceParticle
     at the period entry), ``sc_factor``, ``bunch_frequency`` (the
     ORIGINAL repetition frequency — a post-FREQ-jump slice must not
-    re-derive it locally), ``continuous`` and ``sigma_seed`` (the
-    physical Σ delivered to the period entry by ``base_initial``).
+    re-derive it locally), ``continuous``, ``unbunched`` (of a beam injected
+    continuous that no RF has bunched: ``Beam.unbunched``) and
+    ``sigma_seed`` (the physical Σ delivered to the period entry by
+    ``base_initial``).
 
     Shared by :func:`find_matched_period_sigma` (fixed-point iteration)
     and the envelope Floquet analyzer
@@ -1129,6 +1141,7 @@ def make_period_sigma_map(lattice, ref, period, current: float,
     prefix = Lattice()
     for e in lattice.elements[:a0]:
         prefix.add(e)
+    prefix.part_of = lattice
     step_cfg = getattr(lattice, "step_config", None)
     if step_cfg is not None:
         prefix.step_config = step_cfg
@@ -1139,6 +1152,7 @@ def make_period_sigma_map(lattice, ref, period, current: float,
     sc_factor = float(env_pre._sc_factor)
     bunch_freq = float(env_pre._bunch_freq)
     continuous = bool(env_pre._continuous)
+    unbunched = env_pre._unbunched
     sigma_seed = np.asarray(res_pre.sigma_matrix[-1], float).copy()
 
     # (ref_entry already holds the cards that set the reference: one that shifts it would
@@ -1150,6 +1164,7 @@ def make_period_sigma_map(lattice, ref, period, current: float,
     cell_lat = Lattice()
     for e in lattice.elements[a0:b0]:
         cell_lat.add(e)
+    cell_lat.part_of = lattice
     if step_cfg is not None:
         cell_lat.step_config = step_cfg
     # the clock at the cell's exit over the clock at its entrance (1 with no change in it)
@@ -1161,10 +1176,11 @@ def make_period_sigma_map(lattice, ref, period, current: float,
 
     def sigma_map(Sigma_n):
         init = dict(base_initial)
-        init["continuous"] = continuous
+        init["continuous"], init["unbunched"] = continuous, unbunched
         env = EnvelopeSolver(cell_lat, ref_entry.copy(), init,
                              current=current, initial_sigma=Sigma_n,
-                             bunch_frequency=bunch_freq,
+                             # (the first RF sets it for a beam that none has bunched)
+                             bunch_frequency=None if continuous or unbunched else bunch_freq,
                              sc_factor=sc_factor)
         for cmd in prefix_cmds:
             try:
@@ -1185,7 +1201,7 @@ def make_period_sigma_map(lattice, ref, period, current: float,
         return S
 
     state = {"ref_entry": ref_entry, "sc_factor": sc_factor,
-             "bunch_frequency": bunch_freq, "continuous": continuous,
+             "bunch_frequency": bunch_freq, "continuous": continuous, "unbunched": unbunched,
              "sigma_seed": sigma_seed, "clock_ratio": clock_ratio}
     return sigma_map, state
 
@@ -1280,7 +1296,7 @@ def find_matched_period_sigma(lattice, ref, period, current: float,
         ``sigma_entry`` (6×6), ``converged`` (bool), ``n_iter``,
         ``residual`` (relative Frobenius), ``ref_entry``
         (ReferenceParticle at the period entry), ``bunch_frequency``,
-        ``sc_factor``, ``continuous``, ``longitudinal``,
+        ``sc_factor``, ``continuous``, ``unbunched``, ``longitudinal``,
         ``sigma_model_approx`` (None | "frozen-longitudinal" |
         "held-longitudinal"), ``longitudinal_held`` (None, or why ``"iterate"``
         held the bunch length and energy spread).
@@ -1483,6 +1499,7 @@ def find_matched_period_sigma(lattice, ref, period, current: float,
         "bunch_frequency": bunch_freq,
         "sc_factor": sc_factor,
         "continuous": continuous,
+        "unbunched": state["unbunched"],
         "longitudinal": longitudinal,
         "sigma_model_approx": ("frozen-longitudinal" if longitudinal == "frozen"
                                else "held-longitudinal" if hold else None),

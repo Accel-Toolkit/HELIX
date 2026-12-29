@@ -94,7 +94,8 @@ before, 41 ms after).  On the CPU the build runs on HELIX's
 [CPU threads](../06_running/15_threads.md), in pieces of whole grid
 planes, each value computed by the same operations as in a single call
 over the grid, so the result is the same for any number of threads.
-With `grid_mode="fixed"` it is built once per run.  With
+With `grid_mode="fixed"` it is built once per run, once more where
+the [first RF](04_dc_mode.md#the-rf-frequency-and-the-charge) or a `HELIX_SC_GRID` card changes the grid.  With
 `grid_mode="adaptive"` it is rebuilt at every kick whose cell spacing
 changes, so its cost sets much of the adaptive kick time:
 

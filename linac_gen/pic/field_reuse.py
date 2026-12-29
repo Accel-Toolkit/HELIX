@@ -32,7 +32,8 @@ class FieldReusePicSolver(PicSolver):
     and rescales the last solved field in between.
 
     The kept field is dropped, and the next kick solves, after a
-    ``HELIX_SC_GRID`` card is applied, after a kick that took the
+    ``HELIX_SC_GRID`` card is applied, where the first RF cuts one of its
+    periods out of the beam (``period_of``), after a kick that took the
     bunch-train path (whose kicks always solve), after more than
     :attr:`max_reuse_travel_mm` of travel or after more than
     :attr:`max_reuse_loss` of the alive macro-particles were lost since the
@@ -131,6 +132,7 @@ class FieldReusePicSolver(PicSolver):
                 "gather": interpolate_fn,
                 "s_mm": float(beam.ref.s),
                 "n_alive": int(beam.n_alive),
+                "period_of": self.period_of,
             }
         return E
 
@@ -146,6 +148,8 @@ class FieldReusePicSolver(PicSolver):
         """The kept field rescaled to the beam now, or None when it must be
         solved again."""
         st = self._store
+        if st["period_of"] != self.period_of:
+            return None
         if abs(float(beam.ref.s) - st["s_mm"]) > self.max_reuse_travel_mm:
             return None
         if beam.n_alive < (1.0 - self.max_reuse_loss) * st["n_alive"]:

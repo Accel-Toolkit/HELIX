@@ -44,7 +44,9 @@ This is **TraceWin's reduced phase space**.  Three notes:
    length doubles or quadruples at each FREQ jump.  This is the
    TraceWin convention.  HELIX reports σ_φ at the local frequency too
    — see the convention note in
-   PIP-II validation.
+   PIP-II validation.  A
+   continuous beam is one period of the local frequency on either side
+   ([DC mode](../05_space_charge/04_dc_mode.md#the-rf-frequency-and-the-charge)).
 
 3. **ΔW is energy, not momentum.**  Some codes use Δp/p₀.  Conversion
    for small deviations: Δp/p = ΔW / (β²·γ·m·c²).  (Derivation:

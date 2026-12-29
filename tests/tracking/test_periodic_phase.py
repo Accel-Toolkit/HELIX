@@ -345,26 +345,31 @@ def test_degenerate_frequency_bails_out_instead_of_crashing(bad):
 
 
 def test_period_comes_from_the_buncher_not_the_beam_config():
-    """ADVERSARIAL FIND (2026-07-30).  ``bunch_frequency`` is pinned from
+    """ADVERSARIAL FIND (2026-07-30).  ``bunch_frequency`` was pinned from
     BeamConfig.frequency at beam creation, which is NOT the bunch
     repetition rate when the buncher runs at a different frequency.
     Using it made the feature silently inert: a beam configured at
     162.5 MHz and bunched by a 325 MHz gap folded with a 720° period,
     so every satellite survived, |Δφ| reached 359° and not one warning
-    was raised.  The period must come from the bunching element."""
+    was raised.  The period must come from the bunching element.
+    (Since 2026-12-27 that sets ``bunch_frequency`` too, unless another rate
+    was stated.)"""
     lat = Lattice()
     lat.add(Drift("D0", length=100.0, aperture=50.0))
     lat.add(RFGap("BUNCH325", voltage=0.002, phase=-90.0, frequency=2 * F0,
                   ttf=1.0, aperture=50.0))
     for i in range(8):
         lat.add(Drift(f"D{i}", length=200.0, aperture=50.0))
-    b = _dc_beam(True)               # created at F0, bunched at 2*F0
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        Simulation(lat, b, space_charge="off").run()
-    assert b.bunch_frequency == pytest.approx(F0)          # config value
-    assert b.bunch_train_frequency == pytest.approx(2 * F0)  # the buncher
-    assert np.abs(b.particles[b.alive_mask, 4]).max() <= 180.0
+    for rate in (None, F0 / 2):          # as created; stated
+        b = _dc_beam(True)               # created at F0, bunched at 2*F0
+        if rate:
+            b.bunch_frequency = rate
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            Simulation(lat, b, space_charge="off").run()
+        assert b.bunch_frequency == pytest.approx(rate or 2 * F0)
+        assert b.bunch_train_frequency == pytest.approx(2 * F0)  # the buncher
+        assert np.abs(b.particles[b.alive_mask, 4]).max() <= 180.0
 
 
 def test_static_electric_element_does_not_make_a_bunch_train():

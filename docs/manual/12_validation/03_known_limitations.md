@@ -131,7 +131,9 @@ from TraceWin:
   maps (also in a `SUPERPOSE` cluster) and `NCELLS`.  An RFQ does not, and an engaged
   surrogate does not follow the shift yet.
 
-A continuous beam's Δφ is not rescaled at a `FREQ` card in a multiparticle run; a
+A continuous beam's Δφ is not rescaled at a `FREQ` card in a multiparticle run: its
+particles are one period of the clock, in front of the card and behind it
+([DC mode](../05_space_charge/04_dc_mode.md#the-rf-frequency-and-the-charge)).  A
 transfer matrix holds the factor regardless.  Nothing reads a continuous beam's z
 block.
 

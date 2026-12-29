@@ -677,7 +677,8 @@ class PicSolver:
     #: A kick of this solver instance is undone exactly by a kick with the
     #: opposite step at the same place: the field depends only on the
     #: particle positions, which a kick does not change, and a fixed grid
-    #: stays the one the forward kicks froze.  A backtrack walk may then
+    #: is the one the forward kicks froze, as long as it was there
+    #: (``period_of``).  A backtrack walk may then
     #: reuse the forward run's solver.  (The walk does not undo the extent
     #: change of an applied HELIX_SC_GRID card; across one the undo is
     #: approximate and the walk warns.)
@@ -700,6 +701,18 @@ class PicSolver:
         # would leak this run's override into the next one.
         self._extent_override: float | None = None
         self._extent_dirty: bool = False
+        #: The particles are one period of this frequency [MHz], of a beam
+        #: that was injected continuous (0.0: not known, or a bunch).  The
+        #: trackers tell it in front of every element (``bunching.tell``): the
+        #: first RF may cut one of ITS periods out of the beam
+        #: (``tracking.tracker.first_rf_step``), which then has another length
+        #: at once.  A fixed grid then is as many times as long as it was
+        #: where it was fitted; x and y stay.
+        self.period_of: float = 0.0
+        # The fixed grid as it was fitted, with ``period_of`` there, and how
+        # many times as long the one in use is.
+        self._fitted: tuple[np.ndarray, np.ndarray, float] | None = None
+        self._stretch: float = 1.0
         # ------------------------------------------------------------------
         # Bunch-train image controls (multibunch M5) — ALL opt-in, set by
         # the train driver (or directly for API use); defaults leave every
@@ -766,6 +779,25 @@ class PicSolver:
         self._extent_dirty = True
 
     # ------------------------------------------------------------------
+    @staticmethod
+    def _train_spacing(beam) -> float:
+        """The distance of the neighbouring bunches in periods of the local
+        RF: its frequency over that of the train.  A whole number where the RF
+        is a harmonic of the train (detuned cavities included).  It need not
+        be: behind a harmonic buncher the main RF is slower than the bunches
+        come, and a cavity that is switched off may have any frequency.  With
+        a bunch rate that was set by hand to another value than the train's:
+        whole periods, at least one."""
+        f_train = getattr(beam, "bunch_train_frequency", 0.0) or 0.0
+        if not f_train > 0:
+            return 1
+        ratio = beam.ref.frequency / f_train
+        whole = max(1, int(round(ratio)))
+        if (abs(ratio - whole) < 0.01
+                or abs(beam.bunch_frequency / f_train - 1.0) > 0.01):
+            return whole
+        return ratio
+
     def _kick_bunch_train(self, beam, ds: float) -> None:
         """One SC kick with ±1 bunch-train neighbour images.
 
@@ -811,6 +843,7 @@ class PicSolver:
                 self.config, nz=3 * self.config.nz, train_images=False))
         # deck HELIX_SC_GRID extent overrides must reach the companion
         self._train_solver._extent_override = self._extent_override
+        self._train_solver.period_of = self.period_of
         al = beam.alive_mask
         idx = np.where(al)[0]
         q = beam.particles[al]
@@ -819,10 +852,7 @@ class PicSolver:
         # 360 * (f_local / f_train) -- for a sub-harmonic train the
         # images sit h periods away, not one (adversarial review
         # 2026-08-02, finding 6)
-        f_train = getattr(beam, "bunch_train_frequency", 0.0) or 0.0
-        h = max(1, int(round(beam.ref.frequency / f_train))) \
-            if f_train > 0 else 1
-        shift = 360.0 * h
+        shift = 360.0 * self._train_spacing(beam)
         fac = self.train_image_factors
         f_lead, f_trail = ((1.0, 1.0) if fac is None
                            else (float(fac[0]), float(fac[1])))
@@ -943,10 +973,12 @@ class PicSolver:
                 # so a bunched core downstream would never leave the
                 # train path (adversarial review 2026-08-02).  Half the
                 # 16-84 percentile span equals sigma for a Gaussian and
-                # ignores the tails.
+                # ignores the tails.  Where the neighbours are less
+                # than one RF period away: in degrees of their distance.
                 phis = beam.particles[beam.alive_mask, 4]
                 p16, p84 = np.percentile(phis, (16.0, 84.0))
-                core = 0.5 * float(p84 - p16)
+                core = (0.5 * float(p84 - p16)
+                        / min(1.0, self._train_spacing(beam)))
                 # Hysteresis (engage >=35 deg, release <=25 deg): the
                 # train and isolated solves differ at the few-percent
                 # level, so a loss-driven drift across one fixed
@@ -1147,8 +1179,8 @@ class PicSolver:
     def _setup_grid(self, coords_rest: np.ndarray) -> None:
         """Set up or reuse the PIC grid.
 
-        Fixed mode short-circuits after the first call.  Adaptive mode
-        recomputes extent every kick and either:
+        Fixed mode short-circuits after the first call (its length follows
+        ``period_of``).  Adaptive mode recomputes extent every kick and either:
           * builds a fresh ``PoissonSolverFFT`` on the very first kick, or
           * calls ``solver.update_grid(...)`` to rebuild the Green's function
             in place on subsequent kicks (preserves backend, FFT plan cache,
@@ -1156,6 +1188,13 @@ class PicSolver:
         """
         if (self._solver is not None and self.config.grid_mode == "fixed"
                 and not self._extent_dirty):
+            low, high, then = self._fitted
+            stretch = then / self.period_of if then and self.period_of else 1.0
+            if stretch != self._stretch:
+                scale = np.array([1.0, 1.0, stretch])
+                self._grid_min, self._grid_max = low * scale, high * scale
+                self._stretch = stretch
+                self._solver.update_grid(self._grid_min, self._grid_max)
             return
 
         extent = (self._extent_override if self._extent_override is not None
@@ -1168,6 +1207,8 @@ class PicSolver:
 
         self._grid_min = mean - half_size
         self._grid_max = mean + half_size
+        self._fitted = self._grid_min, self._grid_max, self.period_of
+        self._stretch = 1.0
         self._n_grid = np.array(
             [self.config.nx, self.config.ny, self.config.nz], dtype=np.int64,
         )

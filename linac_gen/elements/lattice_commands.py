@@ -103,7 +103,9 @@ class Freq(LatticeCommand):
 
     * ``ref.phi_s   *= f_new/f_old``  (same instant, new degrees)
     * ``ref.frequency = f_new``
-    * MP beams: ``Δφ *= f_new/f_old``.
+    * MP beams: ``Δφ *= f_new/f_old``.  A continuous beam's Δφ stay: its
+      particles are one period of the clock, in front of the card and behind
+      (not so of a bunch that a script has flagged continuous on its way).
 
     An RF element at another design frequency than the clock, with no card in
     front of it, makes the same change itself on entry, through the same
@@ -115,7 +117,8 @@ class Freq(LatticeCommand):
     ``EnvelopeSolver`` when it observes ``ref.frequency`` change across
     ``apply_command`` — σ is a propagation-loop local there.  The bunch
     repetition frequency used for space-charge Q = I/f_bunch is pinned at
-    beam/solver creation and intentionally NOT touched.  The matrix walks
+    beam/solver creation (a continuous beam's by the first RF,
+    ``tracking.tracker.first_rf_step``) and intentionally NOT touched.  The matrix walks
     apply the command to their reference and take ``transfer_matrix`` as the
     card's map.
     """
@@ -134,9 +137,10 @@ class Freq(LatticeCommand):
         if ratio == 1.0:
             return
         beam = getattr(track_state, "beam", None)
+        its_rf = getattr(getattr(beam, "bunching", None), "first_rf", None)
         if (beam is not None
                 and getattr(beam, "particles", None) is not None
-                and not getattr(beam, "continuous", False)):
+                and (its_rf or not getattr(beam, "continuous", False))):
             beam.particles[beam.alive_mask, 4] *= ratio
 
     def transfer_matrix(self, ref) -> np.ndarray:

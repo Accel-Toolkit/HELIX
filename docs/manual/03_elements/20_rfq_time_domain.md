@@ -139,7 +139,9 @@ error, failure and parameter studies.
   - the transverse grid spans ±4.5 rms;
   - the cells per period follow the bunch core length.
 - The kick is applied every `rfq_td_sc_every` = 4 steps.
-- The charge per macro-particle is the usual I/f/N_launched.
+- The charge per macro-particle is the usual I/f/N_launched.  For a beam that
+  arrives continuous, f is the RFQ's frequency, whatever the beam was created
+  with ([DC mode](../05_space_charge/04_dc_mode.md#the-rf-frequency-and-the-charge)).
 - The space-charge compensation factor applies inside the RFQ as it does
   elsewhere.
 - Vane image charges are not included yet.  On PXIE at 5 mA they change

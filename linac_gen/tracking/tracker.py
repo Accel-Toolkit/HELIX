@@ -4,9 +4,11 @@ import warnings
 from dataclasses import dataclass
 
 import numpy as np
+from linac_gen.core import bunching
+from linac_gen.core.reference import whole_ratio
 from linac_gen.core.track_state import TrackState
 from linac_gen.elements.base import TransferMapElement, ThinKickElement, FieldMapElement, PassiveElement
-from linac_gen.elements.lattice_commands import LatticeCommand
+from linac_gen.elements.lattice_commands import Freq, LatticeCommand
 from linac_gen.elements.sc_grid import ScGridDirective
 from linac_gen.diagnostics.recorder import DiagnosticRecorder
 
@@ -263,6 +265,142 @@ def _is_time_varying_rf_buncher(element) -> bool:
                 and int(getattr(ch, "geometry", 0) or 0) != 9:
             return True
     return False
+
+
+def _bunches_nothing(element) -> bool:
+    """True for a bunching element (:func:`_is_rf_bunching_element`: it ends
+    the continuous-beam treatment) that makes no bunches in this run: a field
+    map with static electric fields only (an einzel lens, an extraction
+    column), or a cavity that is switched off (a failed one, ``voltage_rel``
+    −1; a field map of amplitude 0)."""
+    from linac_gen.elements.field_map import FieldMap
+    from linac_gen.elements.field_map_3d import FieldMap3D
+    from linac_gen.elements.superposed_field_map import SuperposedFieldMap
+    element = field_map_behind(element)
+    if getattr(element, "voltage_rel", 0.0) == -1.0:
+        return True
+    if isinstance(element, SuperposedFieldMap):
+        return all(_bunches_nothing(child) for _z0, child in element.children)
+    return isinstance(element, (FieldMap, FieldMap3D)) and (
+        element.ke * element.scale == 0.0
+        or not _is_time_varying_rf_buncher(element))
+
+
+def _own_clock(element) -> float:
+    """The design frequency (MHz) of an element that sets the RF clock to it on
+    entry, and scales the particles' Δφ with it: an RF gap, an NCELLS cavity,
+    a field map with an electric field.  0.0 for any other: it runs on the
+    clock it finds (an RFQ cell), or has none."""
+    from linac_gen.elements.field_map import FieldMap
+    from linac_gen.elements.field_map_3d import FieldMap3D
+    from linac_gen.elements.ncells import NCells
+    from linac_gen.elements.rf_gap import RFGap
+    from linac_gen.elements.superposed_field_map import SuperposedFieldMap
+    element = field_map_behind(element)
+    if not isinstance(element, (RFGap, NCells, FieldMap, FieldMap3D,
+                                SuperposedFieldMap)):
+        return 0.0
+    if not getattr(element, "_has_electric_channel", lambda: True)():
+        return 0.0
+    own = float(element.frequency or 0.0)
+    return own if own > 0.0 else max(
+        0.0, float(getattr(element, "effective_frequency", 0.0) or 0.0))
+
+
+@dataclass(frozen=True)
+class FirstRfStep:
+    """What :func:`first_rf_step` finds in front of an element; the defaults:
+    nothing."""
+    cut: float = 1.0         # Δφ is scaled by this
+    rate: float = 0.0        # MHz: Beam.bunch_frequency from here on, unless it was set by hand (0.0: as before)
+    unbunched: float = 0.0   # MHz: Beam.unbunched from here on
+    is_rf: bool = False      # the element is the first RF
+
+
+def _line_rate(lattice, element, rf: float) -> float:
+    """The bunch rate [MHz] that the RF of a line gives a continuous beam
+    whose first RF is ``element``, at ``rf``: that frequency, or the lowest of
+    a later RF of which it is a harmonic (a harmonic buncher in front of the
+    main RF: the bunches it makes in one period of that one meet it at
+    different phases, so only all of them together come again).  An RFQ is the
+    main RF itself: the search ends there.  Of a part of a line the whole
+    counts (``Lattice.part_of``)."""
+    from linac_gen.elements.rfq_cell import RfqCell
+    from linac_gen.elements.vane_rfq import VaneRFQ
+    line = (getattr(lattice, "part_of", None) or lattice).elements
+    here = next((i for i, e in enumerate(line) if e is element), len(line))
+    rate = clock = rf
+    for e in line[here:]:
+        if isinstance(e, Freq) and e.frequency_mhz > 0:
+            clock = float(e.frequency_mhz)
+        clock = _own_clock(e) or clock
+        if not _is_rf_bunching_element(e) or _bunches_nothing(e):
+            continue
+        if clock < rate and (whole_ratio(rf, clock) or (1,))[0] > 1:
+            rate = clock
+        if isinstance(e, (RfqCell, VaneRFQ)):
+            break
+    return rate
+
+
+def first_rf_step(element, lattice, ref, unbunched: float, continuous: bool,
+                  stated: float = 0.0) -> FirstRfStep:
+    """What changes in front of ``element`` for a beam that was injected
+    continuous and that no RF has bunched yet: one rule for the tracker, the
+    envelope and the backward walk.
+
+    Such a beam has no bunches.  Its particles are one period of the RF
+    clock, Δφ within ±180°, and its space charge needs the current only.  The
+    first RF makes one bunch in each of ITS periods: from there on the
+    particles are one of them and carry its charge, I/f.  Where they are one
+    period of another frequency, one of the RF's is cut out of the beam: Δφ is
+    scaled by the ratio of the periods, whatever the RF itself does to it when
+    it sets the clock to its own frequency.
+
+    Where the first RF is a harmonic of a later one (a harmonic buncher in
+    front of the main RF), it is one period of the later one, with all the
+    bunches in it (:func:`_line_rate`); unless the beam was created at the
+    frequency of the first, or its rate stated as that.
+
+    Up to the first RF nothing changes for the particles.  Of which frequency
+    they are one period is their rate until then, and kept
+    (``Beam.unbunched``) where the clock does not tell it:
+
+    * An element that sets the clock to its own frequency scales Δφ along (a
+      gap without voltage, an electrostatic quadrupole): the same piece of
+      the beam, no longer one period of the clock.
+    * A FREQ card leaves Δφ of a continuous beam alone: one period of the
+      clock in front of it is one of the new clock behind.
+    * An electrostatic lens (einzel lens, extraction column) and a cavity
+      that is switched off end the continuous-beam treatment, but bunch
+      nothing.  Behind them the beam is tracked as a bunch: the piece it came
+      with, and the charge of that.
+
+    A bunch rate that was set by hand to another value than the RF gives
+    stays, and the particles with it: they are the bunch it describes.
+
+    Parameters: the ``lattice`` that is tracked; the reference particle
+    ``ref`` in front of the element; the beam's ``unbunched`` [MHz] and
+    ``continuous``; its ``stated`` rate [MHz] (``Beam.stated_rate``)."""
+    clock = float(ref._clock or ref.frequency)
+    period = unbunched or clock
+    own = _own_clock(element)
+    if _is_rf_bunching_element(element):
+        if _bunches_nothing(element):
+            return FirstRfStep(rate=period, unbunched=period)
+        rate = rf = own or clock
+        if rf != (stated or getattr(ref, "f_beam", 0.0)):
+            rate = _line_rate(lattice, element, rf)
+        if stated and stated != rate:
+            return FirstRfStep(is_rf=True)
+        return FirstRfStep(cut=period / rate, rate=rate, is_rf=True)
+    if own:
+        return FirstRfStep(unbunched=period)
+    if continuous and isinstance(element, Freq) and element.frequency_mhz > 0:
+        new = float(element.frequency_mhz)
+        period = unbunched * (new / clock)
+        return FirstRfStep(rate=period or new, unbunched=period)
+    return FirstRfStep(unbunched=unbunched)
 
 
 def field_map_step_counts(lattice, element):
@@ -585,6 +723,7 @@ class Tracker:
         self._phase_fold_warned = False
         self._n_phase_folded = 0
         self._pending_bunch_train = False
+        self._train_rate = 0.0   # MHz, of that train (_before_element)
         # Stamp the run so downstream consumers (notably the GUI display
         # fold) can tell folded results from unfolded ones instead of
         # guessing from a checkbox.
@@ -639,6 +778,17 @@ class Tracker:
 
     def run(self) -> DiagnosticRecorder:
         """Track beam through entire lattice."""
+        bunching.take_up(self.beam)
+        its = self.beam.bunching
+        if its and not (its.first_rf or its.dc_end or self.beam.continuous):
+            bunching.note(self.beam, dc_end=bunching.BEFORE)
+        self.beam.tracked = True
+        try:
+            return self._run_line()
+        finally:
+            bunching.leave(self.beam)
+
+    def _run_line(self) -> DiagnosticRecorder:
         if self.pic_solver is None \
                 and not getattr(self.beam, "continuous", False):
             self._warn_if_sc_missing("from the start of the run")
@@ -690,38 +840,9 @@ class Tracker:
                 if inside:
                     self._rfq_td.note_entry(
                         element, getattr(self.beam, "continuous", False))
-            # DC → bunched transition: the first RF bunching element seen
-            # by a continuous beam flips the flag.  From this element on,
-            # SC dispatches to the normal PIC path and longitudinal
-            # dynamics are honoured.  The uniform-phase particles already
-            # carry the right longitudinal coordinates for the cavity to
-            # bunch them physically — no coordinate remapping needed.
-            if getattr(self.beam, "continuous", False) \
-                    and _is_rf_bunching_element(element):
-                self.beam.continuous = False
-                # This beam was injected DC and has just been bunched:
-                # from here on it is ONE PERIOD OF A BUNCH TRAIN.  Only
-                # such a beam may use periodic phase coordinates — a
-                # beam born bunched never gets the marker, so it can
-                # never be folded.  The stricter predicate excludes
-                # STATIC electric elements (einzel lens, DC extraction
-                # column), which satisfy the looser flip test above but
-                # cannot bunch anything.
-                if _is_time_varying_rf_buncher(element):
-                    # Defer by one element: the bunch repetition rate is
-                    # the RF clock of the element doing the bunching,
-                    # which for an RFGap/FieldMap is only installed on
-                    # ``ref`` once that element has been tracked.
-                    self._pending_bunch_train = True
-                if self.pic_solver is None:
-                    # The built-in continuous-beam 2-D analytic kick no
-                    # longer applies past this point — without a solver
-                    # the rest of the line runs with no SC at all.
-                    self._warn_if_sc_missing(
-                        f"after the DC-to-bunched transition at "
-                        f"'{getattr(element, 'name', element)}'")
-            if self._element_entry_hook is not None:
-                self._element_entry_hook(element, i, self.beam)
+            s_entry, done = self.beam.ref.s, self.beam.bunching
+            self._before_element(element, i, self._element_entry_hook)
+            changed = done is not None and self.beam.bunching.rf[:2] != done.rf[:2]
             if self._hom_kick_map is not None:
                 _kk = self._hom_kick_map.get(i)
                 if _kk is not None:
@@ -737,8 +858,17 @@ class Tracker:
                     self.aborted = True
                     return self.recorder
                 raise
+            if self.beam.bunching is not None:
+                train = {}
+                if self._pending_bunch_train:         # (see below; a run that the hook breaks off has it already)
+                    train["train_rate"] = self._rate_of_the_train()
+                    if self.beam.bunch_train:
+                        self.beam.bunch_train_frequency = train["train_rate"]
+                bunching.note(self.beam, self.beam.ref.s - s_entry, **train)
+                if changed:
+                    bunching.remember(self.beam)
             if self._element_exit_hook is not None:
-                self._element_exit_hook(element, i, self.beam)
+                self._call_hook(self._element_exit_hook, element, i)
             if self._pending_bunch_train:
                 # The bunching element has now run, so ``ref.frequency``
                 # holds ITS clock — that, not the beam-config frequency,
@@ -747,13 +877,15 @@ class Tracker:
                 # created at one frequency and bunched at another (a
                 # 162.5 MHz config bunched by a 325 MHz gap would
                 # otherwise fold with a 720° period and leave every
-                # satellite in place, silently).  ``bunch_frequency`` is
-                # deliberately NOT touched: it sets the space-charge
-                # Q = I/f and changing it would move existing results.
+                # satellite in place, silently).  Where that is not the
+                # rate (a harmonic buncher, a cavity that is switched off)
+                # ``first_rf_step`` has said it.  ``bunch_frequency``, of
+                # the space-charge Q = I/f, was set in front of the element
+                # (``_before_element``); it differs where it was set by hand.
                 self._pending_bunch_train = False
                 self.beam.bunch_train = True
-                self.beam.bunch_train_frequency = float(
-                    self.beam.ref.frequency)
+                self.beam.bunch_train_frequency = self._rate_of_the_train()
+                bunching.note(self.beam)
             self._check_aperture(element)
             s = self.beam.ref.s
             if self._progress_callback is not None:
@@ -788,6 +920,112 @@ class Tracker:
                 self.recorder.save_snapshot(self.beam, s)
 
         return self.recorder
+
+    def _call_hook(self, hook, element, i) -> None:
+        before = bunching.look(self.beam)
+        hook(element, i, self.beam)
+        bunching.look_again(self.beam, before)
+
+    def _rate_of_the_train(self) -> float:
+        """The rate [MHz] of the train that begins behind this element; an
+        LLRF offset of the cavity counts for it too."""
+        ref, rate = self.beam.ref, self._train_rate
+        clock = ref._clock or ref.frequency
+        return float(ref.frequency if rate in (0.0, clock) else rate * (ref.frequency / clock))
+
+    def _before_element(self, element, i=0, hook=None) -> None:
+        """In front of ``element``: at the first bunching element the
+        continuous-beam treatment ends; the entry ``hook``, if there is one, for
+        element ``i``; and a beam that no RF has bunched yet goes through what
+        :func:`first_rf_step` says, for the element, the clock and the
+        particles as the hook leaves them.  A bunch passes unchanged; one that a
+        script has flagged continuous has its neighbours one of its bunches
+        away.  :meth:`run` calls this in front of every element; so must a walk
+        that calls :meth:`_track_element` itself."""
+        beam = self.beam
+        continuous = getattr(beam, "continuous", False)
+        # DC → bunched transition: the first RF bunching element seen
+        # by a continuous beam flips the flag.  From this element on,
+        # SC dispatches to the normal PIC path and longitudinal
+        # dynamics are honoured.  The uniform-phase particles already
+        # carry the right longitudinal coordinates for the cavity to
+        # bunch them physically — no coordinate remapping needed.
+        if getattr(self.beam, "continuous", False) \
+                and _is_rf_bunching_element(element):
+            self.beam.continuous = False
+            # This beam was injected DC and has just been bunched:
+            # from here on it is ONE PERIOD OF A BUNCH TRAIN.  Only
+            # such a beam may use periodic phase coordinates — a
+            # beam born bunched never gets the marker, so it can
+            # never be folded.  The stricter predicate excludes
+            # STATIC electric elements (einzel lens, DC extraction
+            # column), which satisfy the looser flip test above but
+            # cannot bunch anything.
+            if _is_time_varying_rf_buncher(element):
+                # Defer by one element: the bunch repetition rate is
+                # the RF clock of the element doing the bunching,
+                # which for an RFGap/FieldMap is only installed on
+                # ``ref`` once that element has been tracked.
+                self._pending_bunch_train = True
+            if self.pic_solver is None:
+                # The built-in continuous-beam 2-D analytic kick no
+                # longer applies past this point — without a solver
+                # the rest of the line runs with no SC at all.
+                self._warn_if_sc_missing(
+                    f"after the DC-to-bunched transition at "
+                    f"'{getattr(element, 'name', element)}'")
+        if hook is not None:
+            if continuous and not beam.continuous \
+                    and beam.bunching is not None:
+                # what the hook sees, and may keep: a bunch, or a beam that
+                # no RF has bunched yet
+                bunching.note(beam, **({} if beam.bunching.first_rf else dict(
+                    unbunched=beam.unbunched or float(
+                        beam.ref._clock or beam.ref.frequency))))
+                bunching.remember(beam)
+            self._call_hook(hook, element, i)
+        if getattr(beam, "_by_flag", 0.0) and _is_rf_bunching_element(element) \
+                and not _bunches_nothing(element):
+            beam._by_flag = 0.0      # RF bunches what a script tracks as a bunch
+        done = getattr(beam, "bunching", None)
+        if done is not None and done.by_looks \
+                and _is_rf_bunching_element(element) \
+                and not _bunches_nothing(element):
+            # flagged continuous, but its particles do not look like it
+            done = bunching.at_first_rf(beam, first_rf_step(
+                element, self.lattice, beam.ref, 0.0, True,
+                beam.stated_rate).rate)
+        if done is not None and done.first_rf is not None:
+            self._train_rate = (bunching.number(beam.bunch_frequency)
+                                if continuous and not beam.stated_rate else 0.0)
+        elif continuous or done is not None:
+            step = first_rf_step(element, self.lattice, beam.ref,
+                                 getattr(beam, "unbunched", 0.0),
+                                 getattr(beam, "continuous", False),
+                                 beam.stated_rate)
+            noted = dict(unbunched=step.unbunched, piece=float(
+                step.unbunched or step.rate or beam.unbunched
+                or beam.ref._clock or beam.ref.frequency))
+            if step.is_rf:
+                noted["first_rf"] = 0.0, getattr(element, "name", "")
+                noted["came_as"] = float(beam.unbunched or beam.ref._clock or beam.ref.frequency)
+            if continuous and not beam.continuous:
+                noted["dc_end"] = 0.0, getattr(element, "name", "")
+            if _is_rf_bunching_element(element):
+                # (a train already, from an earlier run or a walk back to
+                # here: one of these bunches or pieces from now on, see below)
+                self._pending_bunch_train |= bool(beam.bunch_train)
+            if step.cut != 1.0:
+                beam.particles[beam.alive_mask, 4] *= step.cut
+                noted["told"] = bool(done and done.told)     # (they are the same ones)
+            if step.rate:
+                if beam.bunch_train and not beam.stated_rate \
+                        and step.rate != beam.bunch_frequency:
+                    beam.bunch_train_frequency = step.rate
+                beam.follow_clock(step.rate)
+            self._train_rate = step.rate
+            bunching.note(beam, **noted)
+        bunching.tell(beam, self.pic_solver)
 
     def _track_element(self, element) -> None:
         # LatticeCommand mutations happen *before* any optics change.

@@ -688,7 +688,7 @@ class EnvelopeSolver:
         # scoped rerun that starts after a FREQ jump would otherwise
         # derive _bunch_freq from the local (post-jump) ref and halve
         # the bunch charge Q = I/f_bunch.  Default None ⇒ ref.frequency
-        # (legacy).
+        # (legacy), or the first RF's for a beam that starts continuous.
         self._bunch_freq_override = (None if bunch_frequency is None
                                      else float(bunch_frequency))
         # Work on a copy of the reference particle so the original is not mutated
@@ -725,16 +725,23 @@ class EnvelopeSolver:
         # via ``initial["continuous"]=True``; ``initial["emit_z"]`` etc.
         # are then allowed to be zero / missing.
         self._continuous = bool(initial.get("continuous", False))
+        # Behind an electrostatic lens (or a cavity that is switched off) that
+        # beam is tracked as a bunch, though no RF has bunched it:
+        # Beam.unbunched [MHz], given as
+        # ``initial["unbunched"]`` by a run that starts there.
+        self._unbunched = float(initial.get("unbunched", 0.0) or 0.0)
         # Bunch repetition frequency [MHz] — fixed by the upstream RFQ /
         # buncher and constant downstream of it.  Used by the 3-D SC kick
         # for the bunch-charge Q = I / f_bunch (independent of cavity
         # frequency, which can differ at FREQ jumps).  Initialised from
         # the input ref.frequency unless explicitly overridden (period-
         # scoped reruns starting after a FREQ jump MUST pass the
-        # original bunch frequency).
+        # original bunch frequency).  Unless given, the first RF that
+        # bunches a continuous beam sets it (tracker.first_rf_step).
         self._bunch_freq = (self._bunch_freq_override
                             if self._bunch_freq_override is not None
-                            else float(self._ref.frequency))
+                            else self._unbunched
+                            or float(self._ref.frequency))
 
     @in_run_scope
     def run(self) -> EnvelopeResults:
@@ -790,6 +797,9 @@ class EnvelopeSolver:
             if self._should_abort is not None and self._should_abort():
                 self.aborted = True
                 return results
+            continuous = self._continuous
+            unbunched = self._unbunched or (continuous
+                                            and not self._rfq_dc_envelope)
             # DC → bunched transition.  When the envelope first sees an
             # RF element we flip to bunched and seed the longitudinal
             # block of Σ with a "uniform over one RF period" equivalent
@@ -815,6 +825,8 @@ class EnvelopeSolver:
                     # The mean energy offset c[5] stays (physical).
                     if self._c is not None:
                         self._c[4] = 0.0
+            if unbunched:
+                sigma = self._first_rf_step(element, sigma, continuous)
             if self._phase_probe:
                 # Fresh per-element accumulators; every matrix applied
                 # to Σ inside _propagate_element left-multiplies them
@@ -842,6 +854,25 @@ class EnvelopeSolver:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def _first_rf_step(self, element, sigma: np.ndarray,
+                       continuous: bool) -> np.ndarray:
+        """Σ, in front of ``element``, of a beam that no RF has bunched yet:
+        the multiparticle tracker's rule (``tracker.first_rf_step``).  A
+        ``continuous`` beam gets its phase spread only where that treatment
+        ends, one period of the clock there: ``_unbunched`` counts from
+        there on."""
+        from linac_gen.tracking.tracker import first_rf_step
+        given = self._bunch_freq_override
+        step = first_rf_step(element, self.lattice, self._ref,
+                             self._unbunched, continuous, given or 0.0)
+        if step.cut != 1.0:
+            sigma = _rescale_sigma_for_freq_jump(sigma, step.cut)
+            self._c[4] *= step.cut   # (no map of the element's: no _probe_push)
+        if step.rate and given is None:
+            self._bunch_freq = step.rate
+        self._unbunched = 0.0 if self._continuous else step.unbunched
+        return sigma
 
     def _probe_push(self, M: np.ndarray, *, is_sc: bool = False) -> None:
         """Accumulate one applied map into the phase probe.

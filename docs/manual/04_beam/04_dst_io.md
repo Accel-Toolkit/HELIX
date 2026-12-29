@@ -174,21 +174,27 @@ Trailer (8 bytes):
     this, since scaling on write and unscaling on read agrees with
     itself either way.
 
-    **Also planned**: `BeamConfig.bunch_frequency_MHz`.  A loaded
+    **Segmented runs** (export mid-linac, restart downstream): a loaded
     `.dst` is authoritative for the RF clock, but it cannot be
     authoritative for the bunch repetition rate — the format has no
-    such field.  Today nothing can state it: the file's frequency
-    overrides the project's, and `bunch_frequency` derives from that,
-    so a Beam-tab value is silently ignored.  Needed before any
-    segmented workflow (export mid-linac, restart downstream).
+    such field.  Behind a frequency jump, state it with
+    `bunch_frequency_MHz` ([`BeamConfig`](03_beam_config.md); on the
+    command line `--beam bunch_frequency_MHz=…`), which the file does not
+    override.  Save a continuous beam in front of the first electrostatic
+    lens or cavity and restart it with `continuous=True`, or save it behind
+    the first RF: in between, the file cannot say which period of the beam
+    it holds.  In front of a harmonic buncher, behind its `FREQ` card, state
+    the main RF's frequency for the restart: the file has the buncher's.  The
+    main RF has to be in the same lattice then.
 
     **Safe today**: this needs a frequency jump *and* a `.dst`
     round-trip.  A through-and-through run is unaffected —
-    `bunch_frequency` stays pinned at the true rate from launch to the
-    end of the line, so space charge is correct through every jump, and
+    `bunch_frequency` stays pinned at the true rate from launch (of a
+    continuous beam: from the first RF) to the end of the line, so space
+    charge is correct through every jump, and
     the openPMD and partran exports take the bunch rate from the beam
     configuration rather than the live clock.  If you do export across
-    a jump and re-import, set `beam.bunch_frequency` back by hand.
+    a jump and re-import, state `bunch_frequency_MHz`.
 
 Total file size = 31 + 48·Np bytes.  There is no charge-state field;
 the species is not stored in the file.

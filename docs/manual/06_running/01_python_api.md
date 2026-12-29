@@ -290,7 +290,22 @@ rec = backtrack_distribution(
   measured `.dst`; its `beam.ref` then carries the file's energy).  On
   return it holds the reconstructed upstream distribution.
 * `entrance_ref` — the **design entrance reference** (element 0); the
-  machine's fields and phases are evaluated on its forward replay.
+  machine's fields and phases are evaluated on its forward replay.  Where
+  the line is a part of a longer one, kept as a lattice of its own, that
+  begins behind the first RF, or behind an electrostatic lens or a
+  switched-off cavity in front of it, give it a copy of the beam's own
+  reference particle from there (`beam.ref.copy()`): that knows whether RF
+  had bunched the beam, at which rate, and which piece of the
+  [continuous beam](../05_space_charge/04_dc_mode.md#the-rf-frequency-and-the-charge)
+  the particles were.
+* `allow_dc_crossing=True` — the beam was injected continuous: upstream
+  of the first buncher it is walked back as a continuous one.  A beam from
+  a file, in a new `Beam` without a copy of the reference particle, or
+  with other particles than a run has brought there (the bunch that is
+  wanted at the exit, an array from another run or from the middle of the
+  line), does not say so itself; with the option its bunches have the rate
+  of the line's first RF, unless another one is stated
+  (`beam.state_rate(f)`).
 * The returned recorder is reversed to increasing `s`: index 0 is the
   reconstructed entrance, the last row is the supplied exit
   distribution (tagged `"INPUT"`), and `rec.direction == "backward"`.
@@ -300,6 +315,13 @@ rec = backtrack_distribution(
     the default fixed-grid PIC a fresh backward solver cannot rebuild
     the forward grid.  Via the facade this is automatic:
     `sim.run()` followed by `sim.run_backtrack()` reuses the solver.
+    A beam from a file that was injected continuous needs
+    `allow_dc_crossing=True` with it, also where the whole range is behind
+    the first RF: that RF may have changed the length of the grid.  (Of a
+    part of the line kept as a lattice of its own only the copy of the
+    reference particle from its entrance says so.)  With neighbouring
+    bunches (`train_images`) it needs `bunch_train` and
+    `bunch_train_frequency` of the run's beam as well.
     From a `.dst` alone (no forward run in the session), either track
     forward with `grid_mode="adaptive"` or accept the warned
     adaptive-grid fallback.

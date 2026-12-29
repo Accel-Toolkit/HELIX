@@ -90,7 +90,9 @@ Just open the `.dat` in the GUI (Ctrl+O) and click Run.
     the card has f₂/f₁ in its Δφ row.  An RF element at another design
     frequency with no `FREQ` card in front of it makes the same change
     itself on entry, in every mode; an LLRF `frequency_offset` is not a
-    change of clock and leaves the reference phase where it is.
+    change of clock and leaves the reference phase where it is.  A continuous
+    beam takes its bunch charge, I/f, from the first RF, or from the main RF
+    behind a harmonic buncher.
 
 !!! note "Cavities without `SET_SYNC_PHASE`"
     HELIX follows TraceWin: `θᵢ` of a `FIELD_MAP` is the RF phase as the beam enters that

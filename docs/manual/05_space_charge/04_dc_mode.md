@@ -39,6 +39,163 @@ the simulator:
 * The recorder marks each step with `continuous_at[i] = True` so
   consumers know σ_φ / σ_W / ε_z are not physically meaningful.
 
+## The RF frequency and the charge
+
+A continuous beam has no bunches.  Its particles stand for one RF period of
+it, Δφ within ±180° of the clock, and its 2-D space charge needs the current
+only.  The first RF makes one bunch in each of **its** periods: from there on
+the particles are one of these bunches and carry its charge, I/f.
+
+* The frequency a beam is created with need not be the RFQ's.  A 162.5 MHz
+  beam that a `FREQ` card brings to a 325 MHz RFQ is the same beam there as
+  one created at 325 MHz.  A gap, an `NCELLS` cavity or a field map with a
+  frequency of its own needs no card.
+* Behind the first RF the bunch rate is fixed.  A further change of the
+  frequency scales Δφ and leaves the charge of the bunch as it is.
+* **A harmonic buncher in front of the main RF**, say 325 MHz in front of a
+  162.5 MHz RFQ: its bunches meet the main RF at different phases, so the
+  particles are one period of the main RF, with all the bunches in it.  HELIX
+  finds this case by itself: RF that is switched on follows at a whole
+  fraction of the first one's frequency.  The lowest one counts.  An RFQ is
+  the main RF itself: what follows it does not count.  A beam created at the
+  buncher's own frequency stays one bunch of the buncher's; the next ones are
+  less than a period of the main RF away.  HELIX looks for the main RF in the
+  lattice that it tracks.  Where it is in another one, tracked after that of
+  the buncher, join the two into one lattice, or name the whole line, a lattice
+  of the same elements, to the first: `buncher_line.part_of = whole_line`.
+* An electrostatic lens (einzel lens, extraction column) ends the 2-D
+  treatment, but bunches nothing.  Behind it the beam is tracked as a piece of
+  one period, that of the clock in front of the lens, with the charge of one;
+  the first RF takes one of its own periods from it.  The ends of such a piece
+  feel less space charge than its middle: a `FREQ` card in front of the lens
+  gives the piece the RF's period from the start.
+* A cavity that is switched off (a failed one, `voltage_rel` = −1, or a field
+  map of amplitude 0) is no first RF either, whatever its frequency.  Behind
+  it the beam is such a piece too, here with the next pieces of the beam as
+  its [neighbours](01_models.md).
+* The particles have to fill their period evenly, as `create_beam` makes them.
+  A beam that is flagged continuous and does not, one from a `.dst` file with
+  a bunch in it for example, is taken for that bunch: it keeps its charge, as
+  up to 1.26.4, and at a `FREQ` card its length, which it did not there.
+  HELIX warns where such a beam meets RF that would give a
+  continuous one another charge.  Give it particles that fill the period then,
+  or state `bunch_frequency_MHz`: the rate that the RF gives, if it is a
+  continuous beam all the same (HELIX takes one RF period of it), or its own,
+  if it is a bunch.  Fewer than 32 different phases, as in a file where all
+  are 0, cannot tell, and the flag counts.  The envelope has no particles and
+  goes by the flag alone.
+* A bunch rate stated with `bunch_frequency_MHz` is kept.  A continuous beam
+  needs none.  Where it is the rate that the RF gives, nothing else changes,
+  but for one case: between a lens or a switched-off cavity and the RF the
+  particles are one period of another frequency, and have the stated charge
+  all the same, which is the wrong one there; state none for such a line.
+  Where it is another one, the particles are the bunch it describes, and the
+  RF takes them as they come.
+
+The envelope and [backward tracking](../06_running/11_cli_backtrack.md) follow
+the same rule.
+
+Up to 1.26.4 the charge stayed that of the frequency the beam was created
+with: twice too large in an RFQ at twice that frequency, half of it at half
+that frequency.  Without a card in front of the RF the particles also filled
+several of its periods, or a part of one, at zero current too.  Behind a
+harmonic buncher, and behind a first cavity that was switched off at another
+frequency, the neighbouring bunches stood at the wrong distance.
+
+### One beam, several runs
+
+A new beam for every run (`create_beam`) is the simplest.  A script can also
+track one `Beam` object several times and put it back in between: its
+particles, a **copy** of its reference particle, and the flag.
+
+```python
+from linac_gen.core.lattice import Lattice
+from linac_gen.core.simulation import Simulation
+from linac_gen.distributions.factory import create_beam
+from linac_gen.elements.drift import Drift
+from linac_gen.elements.rf_gap import RFGap
+
+line = Lattice()
+buncher = RFGap(name="BUNCHER", voltage=0.001, phase=-90.0, frequency=325.0, aperture=20.0)
+for element in (Drift(name="D1", length=100.0), buncher, Drift(name="D2", length=300.0)):
+    line.add(element)
+
+beam = create_beam(beam_cfg)            # the 162.5 MHz beam from above
+start = beam.particles.copy(), beam.ref.copy(), beam.continuous
+for voltage in (0.001, 0.002, 0.003):   # MV
+    beam.particles[:], beam.ref, beam.continuous = start[0], start[1].copy(), start[2]
+    beam.lost[:] = False
+    buncher.voltage = voltage
+    Simulation(line, beam).run()        # each time one bunch of 325 MHz
+```
+
+The copy knows what RF had done to the beam where it was made: the bunch rate,
+and which piece of the beam the particles are.  So this works for the start,
+for an exit, for a snapshot, and for another `Beam` object that goes on with
+what this one has brought, also one that is made with the copy,
+`Beam(ref=beam.ref.copy(), …)`.
+
+* The copy knows the particles as well: a few of them in a new `Beam` that
+  has it, the halo at an exit for example, go the way of the whole beam,
+  forward and backward.  Without the copy they may be taken for another
+  bunch: then copy the whole beam, and mark the others as lost
+  (`beam.lost`).
+* With a reference particle made by hand, HELIX knows the place by the
+  particles, if a run of this beam began or ended with them, and then by the
+  `s`, the RF clock and the energy of the reference.  Particles that it has
+  not seen may be different bunches by these numbers: it warns, and says for
+  which it takes them.
+* `beam.bunch_frequency` is at every place the frequency f (in MHz) whose
+  charge, I/f, the particles have.  Up to the first RF that is the frequency
+  of which they are one period, so behind a `FREQ` card the card's; from there
+  on it is the bunch rate.
+* A bunch rate that the script states, `beam.state_rate(325.0)`, stays in all
+  later runs of this beam.  Of a continuous beam, another `Beam` object that
+  goes on with a copy of its reference particle has it too, until it is put
+  somewhere else; for one that goes on with a bunch, created as one or by
+  taking the flag away before the first run, it has to be stated again.  A
+  number written into `beam.bunch_frequency` is stated as well, unless no rate
+  was stated before and it is the one that the beam has at that place anyway,
+  or one that it has had by itself: so a script may save the rate and put it
+  back, wherever the beam is by then.
+* A bunch that the script flags continuous, `beam.continuous = True` in a long
+  transfer line for example, stays the bunch it is, with its charge, also
+  behind a `FREQ` card: it has the 2-D space charge up to the next cavity.
+* Where the script takes the flag away from the continuous beam, or tracks it
+  without the flag from the start, HELIX tracks that piece of it as a bunch,
+  through RF too, with the charge that it has there; for another one state its
+  rate.  With the flag on again it is the continuous beam again, unless RF has
+  acted on it in between.
+* Of particles that HELIX has not seen, in a new `Beam` or put in by hand, it
+  looks which of the two they are: they fill one period evenly, or they are a
+  bunch.  A few hundred of them cannot tell a very long bunch from that, and no
+  number of them a bunch that is itself spread evenly over one period of a
+  faster clock: state its rate.
+* On the way back HELIX knows a beam by its particles: those that a run has
+  brought to a place, a few of them, or these slightly changed where the
+  reference particle says the place (a copy from there, or one made by hand
+  with the `s` of there).  Any other particles are new to it, in whatever
+  `Beam` they are: the bunch that is wanted at an exit, an array from
+  another run or from the middle of the line.  They are walked back as a
+  bunch all the way, and HELIX warns where that makes a difference.  If
+  they were injected continuous, say so, `allow_dc_crossing=True`, or put
+  them in with a copy of the reference particle that they had there.
+  Walked back without that word a beam is a bunch at the start: set
+  `beam.continuous` again before it is tracked on.
+* One space-charge solver may serve several runs (`pic_solver=`; a `Simulation`
+  keeps its own).  The default mesh is fitted at its first kick and kept: x and
+  y stay, and its length goes with the piece of the beam that is tracked.  In a
+  new `Beam` with a reference particle made by hand, behind the first RF,
+  nothing says that it was a continuous beam: it is tracked on the mesh as
+  it was fitted, in front of that RF.  Make it with the copy, or give it a solver of
+  its own.
+* Whether it has neighbouring bunches is an attribute of each beam.  Another
+  `Beam` object that is to have them needs `bunch_train` and
+  `bunch_train_frequency` too.
+* A file of your own needs the rate as well: save `beam.bunch_frequency`, and
+  write it into the new beam.  So does another `Beam` object that goes on with
+  a beam which was created as a bunch.
+
 ## Choosing a DC kernel
 
 `SpaceChargeConfig.dc_kernel` selects the 2-D transverse kick model:

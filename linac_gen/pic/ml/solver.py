@@ -349,9 +349,11 @@ class HaloPicSolver(PicSolver):
         elif not (np.array_equal(self._fine_solver.grid_min, self._grid_min)
                   and np.array_equal(self._fine_solver.grid_max,
                                      self._grid_max)):
-            # Only when the box actually moved (adaptive grid mode) — the
-            # IGF Green's rebuild costs seconds at fine resolution, and in
-            # the default fixed-grid mode the box never moves after kick 0.
+            # Only when the box actually moved — the IGF Green's rebuild
+            # costs seconds at fine resolution, and in the default
+            # fixed-grid mode the box changes after kick 0 only where the
+            # first RF cuts a continuous beam to another length, or at a
+            # HELIX_SC_GRID card.
             self._fine_solver.update_grid(self._grid_min, self._grid_max)
         deposit_fn, interpolate_fn = _select_kernel(
             getattr(self.config, "kernel", "cic"))

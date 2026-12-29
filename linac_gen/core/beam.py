@@ -1,5 +1,10 @@
 """Beam class: particle ensemble with reference state."""
+import itertools
+import os
+from contextlib import suppress
+
 import numpy as np
+from linac_gen.core import bunching
 from linac_gen.core.reference import ReferenceParticle
 from linac_gen.core.particle import Particle
 
@@ -27,10 +32,35 @@ UNSTRIPPED_DTYPE = np.dtype([
     ("element_name", "U32"),
 ])
 
+_numbers = itertools.count(1)          # of the beams: Beam._number
+_NOWHERE, _NONE_YET = (bunching.Place(b"", 0.0, 0.0, 0.0, None), bunching.Bunching()), bunching.Places()
+
+
 class Beam:
     #: True for the probe particles a field map's linear matrix is built from: a static magnetic map pushes them with
     #: the small-angle step, its derivative on the axis (elements/field_map.py, ``exact_static_b``).
     linear_probe = False
+    #: Of a beam that was injected continuous: what RF has done to it up to here (core/bunching.py).  None before its
+    #: first run, and for any other beam.
+    bunching: "bunching.Bunching | None" = None
+    #: It has been in a run before (``Tracker.run``).
+    tracked: bool = False
+    #: The bunch rate follows the RF "clock"; or a script has written a number since the last run began: one that the
+    #: beam has had by itself ("put back"), which says nothing, or another one ("given"); or it is "stated" for good
+    #: (:meth:`state_rate`, and any number set by hand from then on; so is that of a beam pickled by an older version,
+    #: which has none of these); or it was stated for another beam, from which this one was "taken over", and holds as
+    #: long as it goes on from there.
+    _rate_is: str = "stated"
+    _its_rates: "frozenset[float]" = frozenset()         # those that it has had by itself
+    #: For core/bunching.py: which beam this is; where it was created, and with which rate; where it has been; where it
+    #: is, as last noted; its reference particle at the end of its last run.
+    _number: "tuple[int, int]" = (0, 0)
+    _created: "tuple[bunching.Place, bunching.Bunching]" = _NOWHERE
+    _places: "bunching.Places" = _NONE_YET
+    _place: "bunching.Place | None" = None
+    _left: "ReferenceParticle | None" = None
+    #: ``Bunching.by_flag`` [MHz], up to here in this run.
+    _by_flag: float = 0.0
 
     def __init__(self, ref: ReferenceParticle, n_particles: int, current: float,
                  duty_cycle: float = 100.0):
@@ -71,7 +101,11 @@ class Beam:
         # creation from ref.frequency so SC kicks at FREQ-jump boundaries
         # (e.g. MEBT 162.5 → SSR1 325 MHz) keep using the bunch's actual
         # repetition rate for Q = I / f_bunch, independent of cavity freq.
-        self.bunch_frequency: float = float(ref.frequency)
+        # A continuous beam has no bunches yet: the first RF that bunches
+        # it sets the rate to its own clock, unless it was stated.  Up to
+        # there it is the frequency of which the particles are one period.
+        self.__dict__["bunch_frequency"] = float(ref.frequency)
+        self._its_rates, self._rate_is = frozenset({self.bunch_frequency}), "clock"
         # Set by the tracker at the DC → bunched transition, and only
         # when the element doing the bunching is a TIME-VARYING RF one:
         # this beam was injected DC and has been bunched, i.e. it is one
@@ -82,7 +116,10 @@ class Beam:
         self.bunch_train: bool = False
         # The rate at which those bunches are produced [MHz] — the RF
         # clock of the element that did the bunching, captured at the
-        # same moment.  This is the fold period for periodic phase
+        # same moment (of a harmonic buncher the main RF's: one period
+        # of that holds several of its bunches; behind a cavity that is
+        # switched off ``unbunched``: the next piece of the beam is one
+        # period away).  This is the fold period for periodic phase
         # coordinates, and it is NOT ``bunch_frequency``: that one comes
         # from the beam config (or a .dst header) and only coincides
         # when the config frequency happens to equal the buncher's.
@@ -93,6 +130,53 @@ class Beam:
         # because cli/backtrack.py rebuilds a Beam by hand and must
         # copy it explicitly.
         self.periodic_phase: bool = False
+        self._number = os.getpid(), next(_numbers)
+        bunching.created(self)
+
+    @property
+    def bunch_frequency(self) -> float:
+        """Bunch repetition frequency [MHz].  The particles have the charge I / f: one bunch, or of a continuous beam
+        that no RF has bunched yet one period of this frequency."""
+        try:
+            return self.__dict__["bunch_frequency"]
+        except KeyError:
+            raise AttributeError("bunch_frequency") from None
+
+    @bunch_frequency.setter
+    def bunch_frequency(self, mhz: float) -> None:
+        with suppress(TypeError, ValueError):            # (an array without dimension, as a file gives it)
+            mhz = float(mhz)
+        self.__dict__["bunch_frequency"] = mhz
+        if self._rate_is == "stated":
+            bunching.stated(self)
+        else:
+            self._rate_is = "put back" if any(bunching.same_rate(bunching.number(mhz), f) for f in self._its_rates) else "given"
+
+    def state_rate(self, mhz: float) -> None:
+        """State the bunch rate [MHz], for good: no RF changes it, whatever its
+        value (``BeamConfig.bunch_frequency_MHz``)."""
+        if not 0.0 < float(mhz) < float("inf"):
+            raise ValueError(f"a bunch rate is a frequency in MHz, above 0: {mhz!r}.  (For one that follows the RF take a new Beam.)")
+        self._rate_is = "stated"
+        self.bunch_frequency = float(mhz)
+
+    @property
+    def stated_rate(self) -> float:
+        """The bunch rate [MHz] that was stated, or set by hand; 0.0: it follows the clock."""
+        return bunching.number(self.bunch_frequency) if self._rate_is in ("given", "stated", "taken over") else 0.0
+
+    def follow_clock(self, clock_mhz: float, stated: bool = False) -> None:
+        """Set the bunch rate to an RF clock, unless it was stated (``stated``:
+        to one that was, for the beam from which this one was taken over)."""
+        if not self.stated_rate:
+            self.__dict__["bunch_frequency"], self._rate_is = float(clock_mhz), "taken over" if stated else "clock"
+            if not stated:
+                self._its_rates |= {float(clock_mhz)}    # (a new set: copies of the beam have this one)
+
+    @property
+    def unbunched(self) -> float:
+        """``Bunching.unbunched`` [MHz]; 0.0 for any other beam."""
+        return self.bunching.unbunched if self.bunching else 0.0
 
     @property
     def average_current(self) -> float:

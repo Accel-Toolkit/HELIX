@@ -16,6 +16,7 @@ class BeamConfig:
 
     # Current & duty cycle
     current: float = 0.0                # mA (peak)
+    bunch_frequency_MHz: float = 0.0    # bunch rate; 0 = the frequency
     duty_cycle: float = 100.0           # % (<100 → pulsed operation)
 
     # Particles & distribution
@@ -91,6 +92,7 @@ class BeamConfig:
 |---|---|---|
 | `current` | `0.0` | peak beam current in mA — **0.0 disables space charge** |
 | `duty_cycle` | `100.0` | percentage; <100 ⇒ pulsed (effective current is reduced) |
+| `bunch_frequency_MHz` | `0.0` | bunch rate f in MHz: a bunch carries the charge I/f, whatever the RF frequency where it is.  0 = the `frequency` (of a `.dst` file: the one in its header); a [continuous beam](../05_space_charge/04_dc_mode.md#the-rf-frequency-and-the-charge) then takes the frequency of the first RF, or of the main RF behind a harmonic buncher.  For scripts and the command line (`--beam bunch_frequency_MHz=…`): the Beam tab has no field for it and drops a value from the project file |
 
 ### Particles
 

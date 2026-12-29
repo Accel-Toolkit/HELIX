@@ -278,7 +278,9 @@ def _validate(args, lattice, beam_cfg, recorder, beam, end) -> int:
                  n_particles=beam.n_particles, current=beam.current)
     vbeam.particles[:] = beam.particles
     vbeam.lost[:] = beam.lost
-    vbeam.continuous = beam.continuous
+    # (with the bunch rate: a stated one, or the one the first RF will set)
+    for name in ("continuous", "bunching", "bunch_frequency", "_rate_is"):
+        setattr(vbeam, name, getattr(beam, name))
     # The forward replay must NOT fold, whatever the project says.  It
     # is compared against the SUPPLIED exit statistics, and every exit
     # distribution that can reach this point is unfolded — a folded one
@@ -307,6 +309,7 @@ def _validate(args, lattice, beam_cfg, recorder, beam, end) -> int:
     from linac_gen.parallel.threads import run_scope
     with run_scope():
         for i in range(args.start, end + 1):
+            tracker._before_element(lattice.elements[i])
             tracker._track_element(lattice.elements[i])
             tracker._check_aperture(lattice.elements[i])
 

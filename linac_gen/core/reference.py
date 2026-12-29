@@ -56,6 +56,8 @@ def _say_once(ref, key, text: str) -> None:
 
 class ReferenceParticle:
     """Tracks the synchronous particle's absolute state through the lattice."""
+    #: Of a beam's reference: which beam, the place, and what RF has done to it up to there (core/bunching.py: Note).
+    bunching = None
 
     def __init__(self, species: Particle, w_kin: float, frequency: float,
                  phi_s: float = 0.0, s: float = 0.0):
@@ -179,4 +181,5 @@ class ReferenceParticle:
         new._told = self._told
         new.rf_shift = self.rf_shift
         new.rf_rephase = self.rf_rephase
+        new.bunching = self.bunching
         return new

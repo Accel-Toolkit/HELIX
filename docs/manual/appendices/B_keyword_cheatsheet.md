@@ -8,7 +8,7 @@ mapped to its HELIX class.
 | TraceWin | Effect |
 |---|---|
 | `TITLE` | informational title |
-| `FREQ f_MHz` | reference RF frequency — materialized as an active `Freq` command element: the machine clock (`ref.phi_s`, with the exact Δφ/σ rescale) switches **at the card**, TraceWin-style, not at the first downstream cavity |
+| `FREQ f_MHz` | reference RF frequency — materialized as an active `Freq` command element: the machine clock (`ref.phi_s`, with the exact Δφ/σ rescale) switches **at the card**, TraceWin-style, not at the first downstream cavity.  A continuous beam keeps its Δφ: it is one RF period on either side |
 | `PARTRAN_STEP step1 step2` | integration step density (per-metre) → `lattice.step_config` |
 | `LATTICE` / `LATTICE_END` | subsection markers |
 | `END` | end of file |
