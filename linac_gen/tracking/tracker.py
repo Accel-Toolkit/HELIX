@@ -1,5 +1,8 @@
 # linac_gen/tracking/tracker.py
 """Multi-particle Tracker: dispatches elements and records diagnostics."""
+import contextlib
+import sys
+import threading
 import warnings
 from dataclasses import dataclass
 
@@ -39,6 +42,27 @@ class NoSpaceChargeWarning(UserWarning):
     without ``space_charge=`` (or ``Tracker`` without ``pic_solver=``).
     The CLI and GUI always build a solver when the beam current is > 0.
     """
+
+
+@contextlib.contextmanager
+def through_field_maps():
+    """Inside it, in this thread, groups of superposed field maps go through their maps,
+    whatever networks are in use (``surrogates.registry.groups_only``): for tracking that is
+    part of another calculation (a tune footprint, an orbit correction, a scan of the steps),
+    which nobody has compared with the maps.  Also a decorator."""
+    # (not loaded: none is in use now; a run inside loads it, and asks ``_MAPS_ONLY`` what comes in use meanwhile)
+    registry = sys.modules.get("linac_gen.surrogates.registry")
+    before = getattr(_MAPS_ONLY, "on", False)
+    _MAPS_ONLY.on = True
+    try:
+        with registry.groups_only(()) if registry is not None else contextlib.nullcontext():
+            yield
+    finally:
+        _MAPS_ONLY.on = before
+
+
+#: in this thread: inside ``through_field_maps``
+_MAPS_ONLY = threading.local()
 
 
 def _is_magnetic_only_fieldmap(element) -> bool:
@@ -783,8 +807,15 @@ class Tracker:
         if its and not (its.first_rf or its.dc_end or self.beam.continuous):
             bunching.note(self.beam, dc_end=bunching.BEFORE)
         self.beam.tracked = True
+        # the networks for groups of superposed maps (surrogates.groups): those in use now are
+        # this run's to its end, whatever another thread registers or removes meanwhile
+        networks = contextlib.nullcontext()
+        if any(getattr(e, "children", None) for e in self.lattice.elements):
+            from linac_gen.surrogates import registry
+            networks = registry.groups_only(()) if getattr(_MAPS_ONLY, "on", False) else registry.held()
         try:
-            return self._run_line()
+            with networks:
+                return self._run_line()
         finally:
             bunching.leave(self.beam)
 
@@ -1574,6 +1605,26 @@ class Tracker:
             def _record_marker_crossings():
                 return None
 
+        # A network in use for this group of superposed maps (surrogates.groups) moves the
+        # beam through each half of a bundle in one slice instead of its track_rk4 calls;
+        # the pipe profile and the interior diagnostics inside a slice are the walk's.
+        walk = None
+        _network = _surr_reg.group_for(element)
+        if _network is not None:
+            from linac_gen.surrogates import groups as _groups
+            walk = _groups.start(
+                _network, element, beam, field_map_bundle_sizes(n_int, sc_every, n_bundles), ds,
+                pipe=fd.pipe_radius_profile if fine_aperture else None,
+                markers=_interior, record=self.recorder.record)
+            if isinstance(walk, dict):           # it goes through its field maps: why
+                self._note_group_network(walk)
+                walk = None
+            else:
+                pushed["network"] = _network.folder or _network.name
+        elif getattr(element, "children", None) and _surr_reg.networks_in_use():
+            self._note_group_network({"element": element.name, "used": False, "network": "",
+                                      "why": "no network is in use for it"})
+
         for b, k_steps in enumerate(field_map_bundle_sizes(n_int, sc_every, n_bundles)):
             # A bundle is 2·k_steps half-steps of ds/2 with the SC kick
             # between its two halves (k_steps = sc_every, or the leftover
@@ -1583,7 +1634,11 @@ class Tracker:
             # bundle exit); a row in the first half shows the beam before
             # this bundle's kick, as the split step has it there.
             n_half = 0
-            for k in range(k_steps):
+            calls = range(k_steps)
+            if walk is not None:
+                calls = ()
+                walk.half(2 * b)
+            for k in calls:
                 effective_element.track_rk4(self.beam, ds / 2)
                 if fine_aperture:
                     self._check_aperture(element)
@@ -1603,7 +1658,11 @@ class Tracker:
                 self._sc_factor = saved
             else:
                 self._apply_sc_kick(k_steps * ds)
-            for k in range(k_steps):
+            if walk is not None:
+                walk.half(2 * b + 1)
+                if self._record_substeps:        # (one row per bundle, at its exit)
+                    self._record_substep(element)
+            for k in calls:
                 effective_element.track_rk4(self.beam, ds / 2)
                 if fine_aperture:
                     self._check_aperture(element)
@@ -1613,6 +1672,13 @@ class Tracker:
                     self._record_substep(element)
             if not fine_aperture:
                 self._check_aperture(element)
+        if walk is not None:
+            self._note_group_network(walk.report())
+
+    def _note_group_network(self, note: dict) -> None:
+        """What a network did for a group of superposed maps, or why the group went through
+        its field maps, for the results (``recorder.group_networks``)."""
+        self.recorder.group_networks = (*getattr(self.recorder, "group_networks", ()), note)
 
     def _space_charge_active(self) -> bool:
         """True when ``_apply_sc_kick`` would actually kick — the same gates it

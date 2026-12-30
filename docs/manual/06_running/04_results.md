@@ -200,8 +200,11 @@ FP precision (`fp_dtype`), the CIC deposit's summation order
 `threads_fft`, `threads_kernels`, `threads_torch` — they do not change the
 results, see [CPU threads](15_threads.md)), and a manifest of every **registered
 surrogate** (element key, class, training seed, validation MAPE) that
-name-scoped tracking lookup could have consulted.  The `lattice`
-argument feeds these entries.
+name-scoped tracking lookup could have consulted.  A run with networks for
+[groups of superposed field maps](../13_surrogates/06_groups.md) adds
+`group_networks`, a JSON record of every group: its network, how many
+particles went through the field maps, or why the whole group did.  The
+`lattice` argument feeds these entries.
 
 ### TraceWin `.dst` (final beam)
 

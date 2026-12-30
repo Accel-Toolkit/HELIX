@@ -550,6 +550,12 @@ class InterphaseWindow(QMainWindow):
             lambda current, continuous=False:
                 self.convergence_tab.current_sc_config(
                     current, continuous=continuous))
+        # the networks of groups of superposed maps are trained and compared with the steps
+        # and the space charge of the toolbar's multiparticle run
+        self.surrogates_tab.groups_section.step_config_provider = (
+            self.convergence_tab.current_step_config)
+        self.surrogates_tab.groups_section.sc_config_provider = (
+            self.convergence_tab.current_sc_config)
         self.study_tab.open_results_cb = self._open_study_run_results
 
         self._statusbar = StatusBar(self.state)
@@ -2700,12 +2706,19 @@ class InterphaseWindow(QMainWindow):
             pass
         self.state.set_results(results)
         saved_path = self._auto_dump_results(results, "mp")
+        said = getattr(results, "group_networks", None)
+        networks = ""
+        if said:
+            from linac_gen.surrogates.groups import summary
+            self.state.log_event.emit("info", summary(said))
+            networks = (f"  ·  networks for {sum(bool(q['used']) for q in said)} of "
+                        f"{len(said)} groups of field maps")
         if saved_path is not None:
             self.state.status_message.emit(
-                f"Multi-particle run complete  ·  saved {saved_path.name}"
+                f"Multi-particle run complete  ·  saved {saved_path.name}{networks}"
             )
         else:
-            self.state.status_message.emit("Multi-particle run complete")
+            self.state.status_message.emit(f"Multi-particle run complete{networks}")
 
     # ------------------------------------------------------------------
     # Backtracking (Simulate → Backtrack Distribution…)

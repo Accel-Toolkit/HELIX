@@ -92,7 +92,7 @@ The manual is structured to serve three audiences in parallel:
 | [X. GUI](10_gui/01_overview.md) | Tab-by-tab tour, workflows |
 | [XI. Worked examples](11_examples/01_basic_fodo.md) | 9 end-to-end walkthroughs |
 | [XII. Validation](12_validation/01_tracewin_parity.md) | TraceWin parity, PIP-II benchmark |
-| [XIII. ML Surrogates](13_surrogates/01_overview.md) | Train MLP drop-ins for field maps; GUI / CLI / API |
+| [XIII. ML Surrogates](13_surrogates/01_overview.md) | Train MLP drop-ins for field maps and for groups of superposed field maps; GUI / CLI / API |
 | [Appendices](appendices/A_physics_references.md) | References, keyword cheatsheet, glossary, troubleshooting, TraceWin migration, contributing |
 
 ---

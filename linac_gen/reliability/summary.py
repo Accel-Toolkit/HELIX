@@ -366,10 +366,9 @@ def write_summary(campaign) -> Path:
     # what the reliability CLI's --surrogates made the envelope runs (surrogates.json)
     recorded = d / "surrogates.json"
     if recorded.exists():
-        try:
-            summary["surrogates"] = json.loads(recorded.read_text(encoding="utf-8")).get("note")
-        except (OSError, json.JSONDecodeError):
-            summary["surrogates"] = "unreadable surrogates.json"
+        from linac_gen.reliability.jobs import surrogates_record
+        record = surrogates_record(d)
+        summary["surrogates"] = record.get("note") if record is not None else "unreadable surrogates.json"
     (d / "summary.json").write_text(json.dumps(summary, indent=1, default=str) + "\n", encoding="utf-8")
     try:
         from linac_gen.reliability import plots

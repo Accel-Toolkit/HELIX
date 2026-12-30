@@ -228,8 +228,11 @@ loss-sensitive matching, and multi-particle runs for any loss
 prediction.  See
 [SET / ADJUST → MIN_TRANSMISSION](../07_matching/02_set_adjust.md).
 
-### ML surrogates accelerate 0 mA envelope runs only (plus opted-in MP)
+### ML surrogates of single field maps accelerate 0 mA envelope runs only (plus opted-in MP)
 
+(Groups of superposed maps have
+[networks for multiparticle runs with space charge](../13_surrogates/06_groups.md);
+envelope runs and matches take such a group through its field maps.)
 A registered surrogate engages on the envelope solver's pure-linear
 path — **current = 0, no per-sub-step recording, no
 `SHIFT_IN_FIELD_MAP` interior markers** — where the solver requests

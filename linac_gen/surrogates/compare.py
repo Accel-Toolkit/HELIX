@@ -185,14 +185,14 @@ def compare_envelope(
 
         try:
             # ---- baseline (no surrogates) ------------------------------
-            registry.clear()
+            registry.clear(groups=False)
             t0 = time.time()
             res_b = _envelope_run(lattice, ref, init_twiss, current,
                                   should_abort)
             wall_b = time.time() - t0
 
             # ---- surrogate-enabled --------------------------------------
-            registry.clear()
+            registry.clear(groups=False)
             if surrogates is not None:
                 for s in surrogates:
                     registry.register(s)
@@ -445,14 +445,17 @@ def compare_mp(
 
         try:
             # ---- baseline (RK4) -----------------------------------------
-            registry.clear()
+            # (the networks of groups of superposed maps take no part in either run, and
+            # stay registered: another thread may be using them)
+            registry.clear(groups=False)
             registry.set_mp_enabled(False)
             t0 = time.time()
-            res_b = _mp_run(lattice, beam)
+            with registry.groups_only(()):
+                res_b = _mp_run(lattice, beam)
             wall_b = time.time() - t0
 
             # ---- surrogate-enabled hybrid -------------------------------
-            registry.clear()
+            registry.clear(groups=False)
             if surrogates is not None:
                 for s in surrogates:
                     # Remember the caller's prior residual setting so we
@@ -471,7 +474,8 @@ def compare_mp(
             calls0, checks0 = _calls(engaged), _check_seconds(engaged)
 
             t0 = time.time()
-            with accuracy_refusals_suspended(), tally() as counted:   # as in compare_envelope
+            with registry.groups_only(()), accuracy_refusals_suspended(), \
+                    tally() as counted:                               # as in compare_envelope
                 res_s = _mp_run(lattice, beam)
             checked = _check_seconds(engaged) - checks0
             wall_s = time.time() - t0 - checked
@@ -536,6 +540,168 @@ def compare_mp(
     )
 
 
+# ---------------------------------------------------------------------------
+#: what a comparison of a run with networks of groups of superposed maps shows along the
+#: line: attribute of the recorder -> (name, unit)
+GROUP_COLUMNS = {
+    "sigma_x": ("rms size x", "mm"), "sigma_y": ("rms size y", "mm"),
+    "sigma_phi": ("rms phase width", "deg"), "sigma_w": ("rms energy spread", "MeV"),
+    "emit_nx": ("normalised emittance x", "mm mrad"),
+    "emit_ny": ("normalised emittance y", "mm mrad"),
+    "emit_nz": ("normalised emittance z", "mm mrad"),
+}
+
+#: and the beam's centre: column of ``recorder.centroid``, its name, the rms width it is
+#: compared with
+CENTRE_COLUMNS = {
+    "mean_x": (0, "centre x / rms size x", "sigma_x"),
+    "mean_y": (2, "centre y / rms size y", "sigma_y"),
+    "mean_phi": (4, "centre phase / rms width", "sigma_phi"),
+    "mean_w": (5, "centre energy / rms width", "sigma_w"),
+}
+
+
+@dataclass
+class CompareGroupsReport:
+    """A multiparticle run with the networks of groups of superposed maps against the same run
+    through the field maps, row by row along the line."""
+    s: np.ndarray                          # mm
+    names: list[str]                       # of the rows' elements
+    maps: dict[str, np.ndarray]            # GROUP_COLUMNS, CENTRE_COLUMNS, "left" (part of the beam)
+    networks: dict[str, np.ndarray]
+    wall_maps_s: float
+    wall_networks_s: float
+    particles: int
+    current_mA: float
+    said: tuple = ()                       # recorder.group_networks of the run with networks
+    space_charge: bool = True
+
+    def difference(self, key: str) -> np.ndarray:
+        """The run with networks against the one through the maps, in per cent, along the line
+        (a centre: in per cent of the rms width there); NaN where there is nothing to compare."""
+        a, b = self.maps[key], self.networks[key]
+        whole = self.maps[CENTRE_COLUMNS[key][2]] if key in CENTRE_COLUMNS else a
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(np.abs(whole) > 1e-9, 100.0 * (b - a) / whole, np.nan)
+
+    def used(self) -> int:
+        """How many groups used their network."""
+        return sum(bool(q["used"]) for q in self.said)
+
+    def largest(self, key: str) -> tuple[float, float, str]:
+        """``(difference in per cent, s in mm, element)`` where it is largest."""
+        d = self.difference(key)
+        if not np.isfinite(d).any():
+            return 0.0, 0.0, ""
+        i = int(np.nanargmax(np.abs(d)))
+        return float(d[i]), float(self.s[i]), self.names[i]
+
+    def speedup(self) -> float:
+        return self.wall_maps_s / self.wall_networks_s if self.wall_networks_s > 0 else float("nan")
+
+    def summary_text(self) -> str:
+        from linac_gen.surrogates.groups import summary
+        if not self.used():
+            return "; ".join(["nothing to compare: no group of superposed maps used a network, both "
+                              "runs went through the field maps",
+                              *(f"{q['element']}: {q['why']}" for q in self.said)])
+        lines = [f"{self.particles} particles, {self.current_mA:g} mA"
+                 + ("" if self.space_charge else ", no space charge"),
+                 f"time: {self.wall_maps_s:.1f} s through the field maps, {self.wall_networks_s:.1f} s "
+                 f"with the networks ({self.speedup():.1f} times faster)",
+                 f"particles left: {round(self.maps['left'][-1] * self.particles)} through the field "
+                 f"maps, {round(self.networks['left'][-1] * self.particles)} with the networks",
+                 "difference (networks against field maps): rms along the line, largest, at the end"]
+        named = {**{k: q[0] for k, q in GROUP_COLUMNS.items()},
+                 **{k: q[1] for k, q in CENTRE_COLUMNS.items()}}
+        for key, name in named.items():
+            d = self.difference(key)
+            if not np.isfinite(d).any():
+                continue
+            worst, where, element = self.largest(key)
+            lines.append(f"  {name:<25s} {np.sqrt(np.nanmean(d ** 2)):6.3f} %  {worst:+7.3f} % at "
+                         f"{1e-3 * where:.3f} m ({element})  {d[-1]:+7.3f} %")
+        return "\n".join([*lines, summary(self.said)])
+
+
+def compare_groups(lattice, beam_config, *, sc_config=None, seed: int = 42, should_abort=None,
+                   progress_callback=None) -> CompareGroupsReport:
+    """Track the beam ``beam_config`` through ``lattice`` twice, through its field maps and with
+    the networks of its groups of superposed maps in use now (``registry.register_group``): the
+    same particles, the steps of ``lattice.step_config``, the space charge ``sc_config`` (None:
+    off).  Nothing else of the registry engages.  ``should_abort``: as in
+    :func:`compare_envelope`; ``progress_callback(run, i, n)``: element ``i`` of ``n`` is done
+    in run 0 (field maps) or 1 (networks)."""
+    import copy
+
+    from linac_gen.core.cancelled import OperationCancelled
+    from linac_gen.core.simulation import Simulation
+    from linac_gen.distributions.factory import create_beam
+    from linac_gen.surrogates.groups import copy_lattice, outside_rule
+    runs, networks_now = [], registry.networks_in_use()
+    rule = outside_rule() if networks_now else None           # (the comparison's, from here on)
+    for n, engaged in enumerate((registry.suspended(), registry.networks_only(networks_now, rule))):
+        tell = None if progress_callback is None else (
+            lambda _s, i, total, n=n: progress_callback(n, i, total))
+        with engaged:
+            beam = create_beam(copy.deepcopy(beam_config), seed=seed)
+            t0 = time.time()
+            recorder = Simulation(copy_lattice(lattice), beam, should_abort=should_abort,
+                                  progress_callback=tell,
+                                  space_charge=copy.deepcopy(sc_config) or "off").run()
+            wall = time.time() - t0
+        if should_abort is not None and should_abort():
+            raise OperationCancelled("surrogate compare cancelled")
+        columns = {k: np.asarray(getattr(recorder, k), dtype=float) for k in GROUP_COLUMNS}
+        centre = np.asarray(recorder.centroid, dtype=float)
+        columns.update({k: centre[:, i] for k, (i, _name, _width) in CENTRE_COLUMNS.items()})
+        columns["left"] = np.asarray(recorder.transmission, dtype=float) / 100.0
+        runs.append((recorder, columns, wall))
+    (a, maps, wall_a), (b, networks, wall_b) = runs
+    if len(a.s) != len(b.s) or np.abs(np.asarray(a.s) - np.asarray(b.s)).max() > 1e-6:
+        raise RuntimeError("the two runs do not have the same rows")
+    return CompareGroupsReport(
+        s=np.asarray(a.s, dtype=float), names=[str(q) for q in a.element_names], maps=maps,
+        networks=networks, wall_maps_s=wall_a, wall_networks_s=wall_b,
+        particles=int(beam.n_particles), current_mA=float(beam_config.current),
+        said=tuple(getattr(b, "group_networks", ())), space_charge=sc_config is not None)
+
+
+def plot_compare_groups(report: CompareGroupsReport, path: str | Path, title: str | None = None) -> Path:
+    """The comparison as a figure: sizes, emittances and phase width along the line, and under
+    each the difference in per cent."""
+    from matplotlib.figure import Figure  # (no pyplot: the window saves it too)
+
+    columns = [("sigma_x", "sigma_y"), ("emit_nx", "emit_ny"), ("sigma_phi",)]
+    s = report.s * 1e-3
+    fig = Figure(figsize=(15, 7))
+    axes = fig.subplots(2, 3, sharex=True, gridspec_kw={"height_ratios": (2, 1)})
+    for (top, below), keys in zip(axes.T, columns, strict=True):
+        for key, colour in zip(keys, ("C0", "C3"), strict=False):
+            name, _unit = GROUP_COLUMNS[key]
+            top.plot(s, report.maps[key], color=colour, lw=1.8, label=f"{name}, field maps")
+            top.plot(s, report.networks[key], color="k", lw=1.0, ls=(0, (4, 3)),
+                     label="with networks" if key == keys[-1] else None)
+            below.plot(s, report.difference(key), color=colour, lw=1.4, label=name)
+        name, unit = GROUP_COLUMNS[keys[0]]
+        top.set_ylabel(f"{name.removesuffix(' x')} ({unit})", fontweight="bold")
+        below.set_ylabel("difference (%)", fontweight="bold")
+        below.set_xlabel("s (m)", fontweight="bold")
+        for ax in (top, below):
+            ax.grid(alpha=0.3)
+            ax.legend(fontsize=8)
+    fig.suptitle((title + "\n" if title else "")
+                 + f"{report.particles} particles, {report.current_mA:g} mA: "
+                 f"{report.wall_maps_s:.1f} s through the field maps, {report.wall_networks_s:.1f} s "
+                 "with the networks of the groups of superposed maps", fontsize=11)
+    fig.tight_layout()
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out, dpi=150, bbox_inches="tight")
+    return out
+
+
+# ---------------------------------------------------------------------------
 def plot_compare_mp_report(report: CompareMpReport, path: str | Path,
                             title: str | None = None) -> Path:
     """Write a 2x3 PNG (sigma_{x,y,z}, emit_{nx,ny}, transmission)."""

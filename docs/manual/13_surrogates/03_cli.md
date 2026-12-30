@@ -1,6 +1,6 @@
 # Surrogates CLI
 
-Four subcommands wrap the surrogate library for batch and headless
+Seven subcommands wrap the surrogate library for batch and headless
 use.  Invoke as:
 
 ```bash
@@ -13,6 +13,13 @@ python -m linac_gen.surrogates.cli <subcommand> [options]
 | `compare`        | Baseline-vs-surrogate envelope diff + optional PNG |
 | `run-envelope`   | Run one envelope pass with surrogates engaged |
 | `register-multi` | Register one trained surrogate under multiple element names |
+| `groups`         | The groups of superposed field maps of a lattice and their networks |
+| `train-groups`   | Train a network for every such group, for multiparticle runs |
+| `compare-groups` | A multiparticle run with these networks against the field maps |
+
+The last three are described in
+[Networks for groups of superposed field maps](06_groups.md#on-the-command-line);
+the first four are for single field maps.
 
 `--threads N|all`, given before the subcommand (`python -m linac_gen.surrogates.cli --threads 4 train …`), sets the CPU threads; training's worker processes share them ([CPU threads](../06_running/15_threads.md)).
 

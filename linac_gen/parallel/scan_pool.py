@@ -47,6 +47,27 @@ def worker_sc_config(point: "ScanPoint"):
     return SpaceChargeConfig(**kw)
 
 
+def worker_lattice(point: ScanPoint):
+    """The lattice a worker parses for ``point``, before the point's overrides."""
+    return _parse_lattice_for_scan(
+        point.lattice_path,
+        point.beam_config if point.lattice_beam is None else (point.lattice_beam or None))
+
+
+def worker_step_config(point: ScanPoint):
+    """The StepConfig a worker tracks ``point`` with."""
+    from linac_gen.core.step_config import StepConfig
+    return StepConfig(
+        integration_steps_per_metre=float(point.step1),
+        sc_steps_per_metre=float(point.step2),
+        drift_single_push=bool(point.drift_single_push),
+        rfq_solver=str(point.rfq_solver),
+        rfq_td_steps_per_period=int(point.rfq_td_steps_per_period),
+        rfq_td_sc_every=int(point.rfq_td_sc_every),
+        rfq_stats_accelerated=bool(point.rfq_stats_accelerated),
+    )
+
+
 @dataclass(frozen=True)
 class ScanPoint:
     """One independent scan row.
@@ -252,23 +273,11 @@ def _run_one_point_worker_body(point: ScanPoint) -> dict:
     t0 = time.time()
     try:
         from linac_gen.core.config import BeamConfig
-        from linac_gen.core.step_config import StepConfig
         from linac_gen.core.simulation import Simulation
         from linac_gen.distributions.factory import create_beam
 
-        lattice = _parse_lattice_for_scan(
-            point.lattice_path,
-            point.beam_config if point.lattice_beam is None
-            else (point.lattice_beam or None))
-        lattice.step_config = StepConfig(
-            integration_steps_per_metre=float(point.step1),
-            sc_steps_per_metre=float(point.step2),
-            drift_single_push=bool(point.drift_single_push),
-            rfq_solver=str(point.rfq_solver),
-            rfq_td_steps_per_period=int(point.rfq_td_steps_per_period),
-            rfq_td_sc_every=int(point.rfq_td_sc_every),
-            rfq_stats_accelerated=bool(point.rfq_stats_accelerated),
-        )
+        lattice = worker_lattice(point)
+        lattice.step_config = worker_step_config(point)
         # Element-parameter overrides (a batch-mode scan over e.g. a quad
         # gradient).  Empty for the GUI convergence-tab caller — no import
         # then.
@@ -291,12 +300,13 @@ def _run_one_point_worker_body(point: ScanPoint) -> dict:
 
         if point.surrogates:
             from linac_gen.surrogates.base import tally
-            counting = tally()
+            from linac_gen.surrogates.transport import as_studied
+            counting, engaged = tally(), as_studied(point.surrogates)
         else:
-            counting = contextlib.nullcontext()
+            counting = engaged = contextlib.nullcontext()
         t0 = time.time()
         sc = None
-        with counting as counted:
+        with engaged, counting as counted:
             if point.mode == "envelope":
                 from linac_gen.cli.common import run_envelope_sim
                 res = run_envelope_sim(lattice, cfg,

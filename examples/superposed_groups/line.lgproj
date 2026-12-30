@@ -1,0 +1,37 @@
+{
+  "__kind__": "linac_gen_project",
+  "__version__": 1,
+  "lattice_path": "line.dat",
+  "beam": {
+    "species": "proton",
+    "energy": 5.0,
+    "frequency": 350.0,
+    "current": 20.0,
+    "duty_cycle": 100.0,
+    "n_particles": 20000,
+    "distribution": "gaussian",
+    "cutoff": 4.0,
+    "emit_nx": 0.25,
+    "alpha_x": 0.15,
+    "beta_x": 0.935,
+    "emit_ny": 0.25,
+    "alpha_y": 0.7,
+    "beta_y": 1.13,
+    "emit_z": 0.06,
+    "alpha_z": 0.36,
+    "beta_z": 2620.0,
+    "source": "generate"
+  },
+  "convergence": {
+    "step1_per_m": 100.0,
+    "step2_per_m": 40.0,
+    "grid_nx": 32,
+    "grid_extent_sigma": 5.0,
+    "backend": "auto",
+    "green_kind": "igf",
+    "kernel": "tsc",
+    "integrator_kind": "kd",
+    "interp_kind": "linear",
+    "env_solver": "matrix"
+  }
+}

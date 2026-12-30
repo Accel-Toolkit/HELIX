@@ -90,6 +90,12 @@ def add_arguments(p) -> None:
                    default="matrix", dest="env_solver",
                    help="envelope solver kind (default matrix)")
     p.add_argument("--seed", type=int, default=42, help="RNG seed")
+    common.add_surrogates_argument(p, study=False)
+    p.add_argument("--outside-range", choices=("maps", "network"), default=None,
+                   dest="outside_range",
+                   help="with the networks of groups of superposed field maps: a particle "
+                        "outside their trained range goes through the field maps for that "
+                        "slice (maps, the default), or the network answers for it too")
     p.add_argument("--action-scan", action="store_true", dest="action_scan",
                    help="record the halo action scan (particles outside "
                         "the n x eps_rms ellipses, per step and plane) into "
@@ -131,6 +137,47 @@ def _cli_overrides(args) -> dict:
 
 def run(args) -> int:
     """Execute the ``run`` subcommand; return a process exit code."""
+    if not args.surrogates:
+        if args.outside_range:
+            print("note: --outside-range does nothing without --surrogates", file=sys.stderr)
+        return _run(args)
+    from linac_gen.surrogates import registry
+    from linac_gen.surrogates.base import tally
+    from linac_gen.surrogates.groups import outside_held, outside_rule
+    try:
+        rule = args.outside_range or outside_rule()
+    except ValueError as exc:                    # (HELIX_GROUP_OUTSIDE with a word that is no rule)
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    # what this run registers and sets is its own
+    with registry.kept(), outside_held(rule), tally() as counted:
+        registry.clear()
+        return _run(args, counted)
+
+
+def _use_surrogates(args, lattice, beam_cfg) -> None:
+    """Register the surrogates of ``--surrogates`` for this run (``surrogates.transport``)."""
+    if not args.surrogates:
+        return
+    from linac_gen.surrogates.transport import load_folders, load_networks
+    for note in (load_networks(lattice, beam_cfg, args.surrogates) if args.mode == "mp" else
+                 load_folders(lattice, common.lattice_file_of(args.input), args.surrogates,
+                              species=beam_cfg.species)):
+        print(f"[run] surrogates: {note}", file=sys.stderr)
+
+
+def _report_surrogates(results, counted) -> None:
+    """What the surrogates did in the run."""
+    from linac_gen.surrogates.groups import summary
+    from linac_gen.surrogates.study_check import refusal_text
+    said = getattr(results, "group_networks", ())
+    text = summary(said) if said else (
+        f"{counted.calls} network answers"
+        + (f"; left native: {refusal_text(counted.refused)}" if counted.refused else ""))
+    print(f"[run] surrogates: {text}")
+
+
+def _run(args, counted=None) -> int:
     if not Path(args.input).is_file():
         print(f"error: input not found: {args.input}", file=sys.stderr)
         return 2
@@ -159,6 +206,9 @@ def run(args) -> int:
         print("warning: --action-scan ignored (only the hdf5 format "
               f"carries it, not {args.format})", file=sys.stderr)
 
+    if args.surrogates and args.mode == "matrix":
+        print("warning: --surrogates ignored in matrix mode", file=sys.stderr)
+
     out_dir = Path(args.out)
     stem = Path(args.input).stem
     sc = None                       # bound only on the mp branch below
@@ -166,12 +216,15 @@ def run(args) -> int:
         if args.mode == "matrix":
             return _run_matrix(args, lattice, beam_cfg, out_dir, stem)
         if args.mode == "envelope":
+            _use_surrogates(args, lattice, beam_cfg)
             results = common.run_envelope_sim(lattice, beam_cfg,
                                               env_solver=args.env_solver)
             final_beam = None
         else:  # mp
             step_cfg = common.make_step_config(conv, cli)
             sc = common.make_sc_config(beam_cfg, conv, cli)
+            lattice.step_config = step_cfg          # (the networks are for these steps)
+            _use_surrogates(args, lattice, beam_cfg)
             results, final_beam = common.run_mp_sim(
                 lattice, beam_cfg, sc, step_cfg, seed=args.seed,
                 record_action_scan=(args.action_scan
@@ -197,6 +250,8 @@ def run(args) -> int:
     summary = common.result_summary(results)
     if not args.quiet:
         _report(args, summary, written)
+        if counted is not None and args.mode != "matrix":
+            _report_surrogates(results, counted)
         _report_loss_power(results, beam_cfg, summary)
 
     trans = summary.get("transmission")

@@ -38,7 +38,7 @@ def _write_provenance(f, lattice_path=None, seed=None, sc_config=None,
                       lattice=None, input_beam_path=None, grid_cards=None,
                       solver_stats=None, threads_info=None, rfq_td=None,
                       step_config=None, rfq_solver_used=None,
-                      rfq_solver_note=None):
+                      rfq_solver_note=None, group_networks=()):
     """``provenance/`` attr group: everything needed to say WHICH code,
     WHICH machine description and WHICH numerical configuration produced
     this file.  A results file without these cannot reproduce its run
@@ -274,6 +274,11 @@ def _write_provenance(f, lattice_path=None, seed=None, sc_config=None,
                 _hash_prefix(getattr(child, "field_file", None))
         if fm_lines:
             prov.attrs["field_map_sha256"] = "\n".join(fm_lines)
+    # The groups of superposed maps a network stood for, with its hash and how many particles
+    # went through the field maps, and those it did not stand for, with the reason.
+    if group_networks:
+        import json as _json
+        prov.attrs["group_networks"] = _json.dumps([dict(q) for q in group_networks])
     # Surrogate manifest: identity of every registered surrogate that
     # tracking could have consulted (name-scoped lookup).
     try:
@@ -703,7 +708,8 @@ def save_results_hdf5(recorder, filepath: str, beam_config=None,
                           rfq_solver_used=getattr(recorder, "rfq_solver_used",
                                                   None),
                           rfq_solver_note=getattr(recorder, "rfq_solver_note",
-                                                  None))
+                                                  None),
+                          group_networks=getattr(recorder, "group_networks", ()))
         # ── envelope ─────────────────────────────────────────────────────────
         env = f.create_group("envelope")
         env.create_dataset("s", data=np.array(recorder.s))

@@ -1,11 +1,19 @@
 """HELIX surrogate-element CLI (M5).
 
-Three subcommands wrap :mod:`linac_gen.surrogates.training` and
-:mod:`linac_gen.surrogates.compare`:
+Single field maps (:mod:`linac_gen.surrogates.training`,
+:mod:`linac_gen.surrogates.compare`), in envelope runs:
 
 * ``train``        — train a surrogate for one element of a lattice.
 * ``compare``      — baseline vs. surrogate-enabled envelope diff.
 * ``run-envelope`` — run the envelope once with surrogates engaged.
+
+Groups of superposed field maps (:mod:`linac_gen.surrogates.groups`), in
+multiparticle runs; each takes a project or a lattice file, like
+``python -m linac_gen run``:
+
+* ``groups``         — the groups of a lattice, their maps and networks.
+* ``train-groups``   — train a network for each group.
+* ``compare-groups`` — a run with the networks against the field maps.
 
 Invoke with::
 
@@ -356,6 +364,278 @@ def _cmd_run_envelope(args) -> int:
     return 0
 
 
+# ---- groups of superposed field maps ----------------------------------------
+def _add_deck_args(p) -> None:
+    """The input of the commands for groups, and what of it can be changed, as for ``run``."""
+    from linac_gen.cli import common
+    p.add_argument("input", help="a .lgproj project or a lattice file")
+    common.add_tracewin_ini_argument(p)
+    p.add_argument("--energy", type=float, help="kinetic energy (MeV)")
+    p.add_argument("--current", type=float, help="beam current (mA)")
+    p.add_argument("--freq", type=float, help="beam frequency (MHz)")
+    p.add_argument("--species", help="proton / deuteron / H- / electron")
+    p.add_argument("--beam", action="append", default=[], metavar="NAME=VALUE",
+                   help="generic beam-config override (repeatable)")
+    p.add_argument("--set", action="append", default=[], dest="set_", metavar="ELEM.attr=VALUE",
+                   help="element-parameter override (repeatable)")
+    p.add_argument("--step1", type=float,
+                   help="integration steps / metre: a network is for the steps of its training")
+    p.add_argument("--step2", type=float, help="space-charge kicks / metre (the same)")
+    p.add_argument("--dir", default=None, dest="root",
+                   help="the folder of the networks (default linac_gen/surrogates/weights/groups "
+                        "in the working directory, where --surrogates auto looks)")
+    p.add_argument("--groups", default=None, metavar="NAME[,NAME...]",
+                   help="only these groups (default: all)")
+
+
+def _load_deck(args):
+    """``(lattice, beam config, project settings)`` as ``run`` has them, the lattice with its
+    step setting."""
+    import math
+
+    from linac_gen.cli import common
+    from linac_gen.core.particle import SPECIES_BY_NAME
+    for what, v, least in (("--energy", args.energy, "more than zero"), ("--freq", args.freq, "more than zero"),
+                           ("--current", args.current, "zero or more"), ("--step1", args.step1, "more than zero"),
+                           ("--step2", args.step2, "more than zero")):
+        if v is not None and not (math.isfinite(v) and (v > 0.0 or v == 0.0 and least.startswith("zero"))):
+            raise ValueError(f"{what} {v:g}: a number, {least}")
+    if args.species is not None and args.species not in SPECIES_BY_NAME:
+        raise ValueError(f"--species {args.species}: one of {', '.join(SPECIES_BY_NAME)}")
+    lattice, config, conv = common.load_input(args.input, tracewin_ini=args.tracewin_ini)
+    beam = {k: v for k, v in (("energy", args.energy), ("current", args.current),
+                              ("frequency", args.freq), ("species", args.species)) if v is not None}
+    beam.update(common.parse_assignments(args.beam))
+    common.apply_beam_overrides(config, beam)
+    common.note_tracewin_ini_overrides(args.tracewin_ini, beam)
+    for item in args.set_:
+        selector, sign, value = item.partition("=")
+        if not sign:
+            raise ValueError(f"--set expects ELEM.attr=VALUE, got '{item}'")
+        common.apply_element_override(lattice, selector.strip(), value.strip())
+    common.apply_fieldmap_settings(conv, {})
+    lattice.step_config = common.make_step_config(conv, {"step1": args.step1, "step2": args.step2})
+    return lattice, config, conv
+
+
+def _group_names(args) -> set:
+    names = {q.strip() for q in (args.groups or "").split(",") if q.strip()}
+    if args.groups and not names:
+        raise ValueError(f"--groups {args.groups}: no name of a group")
+    return names
+
+
+def _known(names, groups) -> None:
+    unknown = sorted(set(names) - set(groups))
+    if unknown:
+        raise ValueError(f"{', '.join(unknown)}: no group of superposed maps of this lattice that a "
+                         "network can be trained for")
+
+
+def _places(args, lattice, config) -> list:
+    from linac_gen.cli.common import build_ref
+    from linac_gen.surrogates.group_training import places_of
+    places = places_of(lattice, build_ref(config))
+    if args.groups:
+        names = _group_names(args)
+        _known(names, [p.group.name for p in places])
+        places = [p for p in places if p.group.name in names]
+    return places
+
+
+def _cmd_groups(args) -> int:
+    """The groups of superposed field maps of a lattice and their networks."""
+    from linac_gen.cli.common import build_ref
+    from linac_gen.surrogates.group_training import kind_of, states_of
+    from linac_gen.surrogates.groups import errors_text
+    lattice, config, _conv = _load_deck(args)
+    states = states_of(lattice, build_ref(config), args.root)
+    if args.groups:
+        names = _group_names(args)
+        _known(names, [q.group.name for q in states])
+        states = [q for q in states if q.group.name in names]
+    for q in states:
+        e = q.group
+        print(f"{e.name}  (element {q.index}, {e.length:.1f} mm, {len(e.children)} maps)")
+        print("  maps:    " + ", ".join(f"{c.name} ({kind_of(c) or 'no field'})" for _z, c in e.children))
+        print("  network: " + (
+            f"none possible: {q.why}" if q.place is None else
+            f"largest error: {errors_text(q.network)}; {q.network.folder}"
+            if q.network is not None else q.why or "none: train-groups"))
+    print(f"{len(states)} group{'s' * (len(states) != 1)} of superposed field maps" if states else
+          "no group of superposed field maps in this lattice")
+    return 0
+
+
+def _named(items, what: str) -> dict:
+    out = {}
+    for item in items:
+        name, sign, span = item.partition("=")
+        low, colon, high = span.partition(":")
+        if not (sign and colon):
+            raise ValueError(f"{what} expects NAME=LOW:HIGH, got '{item}'")
+        if name.strip() in out:
+            raise ValueError(f"{what} {name.strip()} is given twice")
+        try:
+            out[name.strip()] = (float(low), float(high))
+        except ValueError:
+            raise ValueError(f"{what} expects NAME=LOW:HIGH, got '{item}'") from None
+    return out
+
+
+def _cmd_train_groups(args) -> int:
+    """Train a network for every group of superposed field maps of a lattice.  1 when a group is
+    left without one."""
+    import time
+    from dataclasses import replace
+
+    from linac_gen.surrogates.group_training import (
+        SEEDS,
+        Ranges,
+        add_beam,
+        check_ranges,
+        find_network,
+        kept_networks,
+        loose_ties,
+        stands_for,
+        train_groups,
+        unknown_maps,
+    )
+    from linac_gen.surrogates.groups import errors_text
+    for what, given, least in (("--samples", args.samples, 10), ("--epochs", args.epochs, 1),
+                               ("--seed", args.seed, 0)):
+        if given is not None and given < least:
+            raise ValueError(f"{what} {given}: at least {least}")
+    if args.seed >= SEEDS:
+        raise ValueError(f"--seed {args.seed}: below {SEEDS}")
+    for what, given in (("--magnets", args.magnets), ("--cavities", args.cavities)):
+        if not 0.1 <= given <= 99.9:
+            raise ValueError(f"{what} {given:g}: from 0.1 to 99.9 per cent")
+    lattice, config, _conv = _load_deck(args)
+    ranges = Ranges(magnets=args.magnets / 100.0, cavities=args.cavities / 100.0,
+                    phase_deg=args.phase, between_deg=args.between,
+                    corrector_mrad=args.corrector_mrad, corrector_factor=args.corrector_factor,
+                    energy_MeV=args.energy_range, radius_mm=args.radius,
+                    limits=_named(args.limit, "--limit"),
+                    tied=tuple(tuple(q.strip() for q in t.split(",") if q.strip()) for t in args.tie))
+    places = _places(args, lattice, config)
+    if not places:
+        print("no group of superposed field maps in this lattice that a network can stand for",
+              file=sys.stderr)
+        return 1
+    unknown = unknown_maps(places, ranges)
+    if unknown:
+        raise ValueError(f"{', '.join(unknown)}: no field map of the groups to train (see the command groups)")
+    for p in places:
+        check_ranges(p, ranges)                    # (a range or a tie that cannot be is said before the training)
+    for tie in loose_ties(places, ranges):
+        print(f"note: {', '.join(tie)} are in different groups, so each is varied by itself, which "
+              "covers what they do together", file=sys.stderr)
+    if not args.again:
+        kept, wanted = kept_networks(args.root), []
+        for p in places:
+            network, _why = find_network(p, kept=kept)
+            if network is None:
+                wanted.append(p)
+            else:
+                print(f"{p.group.name}: has a network already ({network.folder})")
+        places = wanted
+        if not places:
+            print("nothing to train (--again trains them once more)")
+            return 0
+    there = {c.name for p in places for _z, c in p.group.children}         # (not of groups that have a network)
+    ties = (tuple(n for n in t if n in there) for t in ranges.tied)
+    ranges = replace(ranges, limits={n: r for n, r in ranges.limits.items() if n in there},
+                     tied=tuple(t for t in ties if len(t) > 1))
+    wrong = add_beam(places, lattice, config)
+    if wrong:
+        print(f"note: no beam sizes from an envelope run ({wrong}): the networks are tested with "
+              "round beams of a quarter of the trained distance from the axis", file=sys.stderr)
+    print(f"training networks for {len(places)} group{'s' * (len(places) != 1)}: "
+          f"{', '.join(p.group.name for p in places)}",
+          flush=True)
+    t0, last = time.time(), [time.time()]
+
+    def tell(parts):
+        if not args.quiet and time.time() - last[0] > 15.0:
+            last[0] = time.time()
+            print(f"  {time.time() - t0:5.0f} s: " + "  ".join(
+                f"{p.group.name} {100 * q:.0f} %" for p, q in zip(places, parts, strict=True)),
+                flush=True)
+
+    options = {k: v for k, v in (("samples", args.samples), ("epochs", args.epochs)) if v is not None}
+    try:
+        done = train_groups(places, ranges, workers=args.workers, root=args.root, progress=tell,
+                            seed=args.seed, **options)
+    except KeyboardInterrupt:
+        print("stopped; networks that were ready are kept", file=sys.stderr)
+        return 130
+    bad, without = 0, 0
+    for p, network, why in done:
+        name = p.group.name
+        failed = None if network is None else network.meta.get("failed")
+        if network is None:
+            print(f"{name}: no network: {why}")
+        else:
+            print(f"{name}: largest error: {errors_text(network)}; {network.folder}")
+        if network is None or failed:
+            bad += 1
+            before, _why = find_network(p, args.root)            # (a failed one does not replace it)
+            without += before is None
+            if failed:
+                print(f"  not used: {failed}")
+            print("  the group keeps its field maps" if before is None else
+                  f"  the group has the network in {before.folder}")
+            continue
+        beams = network.meta["test"].get("beam") or {}
+        part = beams.get("through_maps", 0) / max(beams.get("settings", 0) * beams.get("particles", 0), 1)
+        if part > 0.01:
+            print(f"  {100 * part:.0f} % of its test's particles went through the field maps "
+                  "somewhere: they reach beyond the trained range")
+        apart = stands_for(network, p)
+        if apart:
+            print(f"  as the lattice stands the group goes through its field maps: {apart}")
+    print(f"{len(done) - bad} of {len(done)} networks can be used; {time.time() - t0:.0f} s")
+    return 1 if without else 0
+
+
+def _cmd_compare_groups(args) -> int:
+    """A multiparticle run with the networks of the groups of superposed maps against the same
+    run through the field maps.  1 when no group used a network."""
+    from linac_gen.cli import common
+    from linac_gen.surrogates import registry
+    from linac_gen.surrogates.compare import compare_groups, plot_compare_groups
+    from linac_gen.surrogates.groups import is_group, outside_held
+    from linac_gen.surrogates.transport import load_networks
+    if args.n_particles < 100:
+        raise ValueError(f"--n-particles {args.n_particles}: at least 100")
+    lattice, config, conv = _load_deck(args)
+    config.n_particles = args.n_particles
+    cli = {"nx": args.nx, "sc_method": args.sc_method, "sc": common.parse_assignments(args.sc)}
+    common.check_sc_choice(cli, conv)
+    with registry.kept(), outside_held(args.outside_range):
+        registry.clear()
+        if args.groups:
+            _known(_group_names(args), [e.name for e in lattice.elements if is_group(e)])
+        for note in load_networks(lattice, config, [args.root or "auto"]):
+            print(f"note: {note}", file=sys.stderr)
+        if args.groups:
+            for name in set(registry.list_groups()) - _group_names(args):
+                registry.unregister_group(name)
+        if not registry.list_groups():
+            print(f"no group of {args.groups or 'this lattice'} has a network that stands for it: "
+                  "train-groups", file=sys.stderr)
+            return 1
+        report = compare_groups(lattice, config, sc_config=common.make_sc_config(config, conv, cli),
+                                seed=args.seed)
+    print(report.summary_text())
+    if not report.used():
+        return 1
+    if args.out:
+        print(f"figure: {plot_compare_groups(report, args.out, Path(args.input).name)}")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 def _add_common_beam_args(p, defaults):
     p.add_argument("--species", choices=("H-", "proton", "deuteron", "electron"), default=None,
@@ -467,8 +747,82 @@ def main(argv=None) -> int:
                                "this surrogate.")
     p_multi.set_defaults(fn=_cmd_register_multi)
 
+    # -- groups of superposed field maps ----------------------------------
+    p_groups = sub.add_parser(
+        "groups", help="the groups of superposed field maps of a lattice and their networks")
+    _add_deck_args(p_groups)
+    p_groups.set_defaults(fn=_cmd_groups)
+
+    p_tg = sub.add_parser(
+        "train-groups", help="train a network for every group of superposed field maps, for "
+                             "multiparticle runs")
+    _add_deck_args(p_tg)
+    p_tg.add_argument("--workers", type=int, default=None,
+                      help="processes, one group each (default: the threads setting less two)")
+    p_tg.add_argument("--again", action="store_true",
+                      help="also the groups that have a network")
+    p_tg.add_argument("--samples", type=int, default=None,
+                      help="random settings, 10 or more (default 1000, and 1500 more per cavity)")
+    p_tg.add_argument("--epochs", type=int, default=None, help="(default 500)")
+    p_tg.add_argument("--seed", type=int, default=0)
+    p_tg.add_argument("--magnets", type=float, default=20.0,
+                      help="range of quadrupoles and solenoids: +- this many per cent of the "
+                           "lattice's value (default 20)")
+    p_tg.add_argument("--cavities", type=float, default=20.0,
+                      help="range of the cavities' amplitudes, per cent (default 20)")
+    p_tg.add_argument("--phase", type=float, default=80.0,
+                      help="range of a particle's RF phase, +- deg (default 80)")
+    p_tg.add_argument("--between", type=float, default=40.0,
+                      help="range of the phase between two cavities of a group, +- deg (default 40)")
+    p_tg.add_argument("--corrector-mrad", type=float, default=4.0, dest="corrector_mrad",
+                      help="range of a corrector: +- this kick, or twice its setting where that "
+                           "is more (default 4)")
+    p_tg.add_argument("--corrector-factor", type=float, default=None, dest="corrector_factor",
+                      help="range of a corrector: +- this factor instead")
+    p_tg.add_argument("--energy-range", type=float, default=None, dest="energy_range",
+                      help="range of a particle's energy, +- MeV (default 7 %%, more where the "
+                           "group's cavities change it by much)")
+    p_tg.add_argument("--radius", type=float, default=None,
+                      help="trained distance from the axis, mm (default two thirds of the pipe's "
+                           "radius, not more than five sixths of the maps' half width)")
+    p_tg.add_argument("--limit", action="append", default=[], metavar="MAP=LOW:HIGH",
+                      help="range of one map's setting: of the lattice's value, a corrector's "
+                           "as its factor (repeatable)")
+    p_tg.add_argument("--tie", action="append", default=[], metavar="MAP,MAP[,...]",
+                      help="maps on one power supply, set together (repeatable)")
+    p_tg.add_argument("-q", "--quiet", action="store_true")
+    p_tg.set_defaults(fn=_cmd_train_groups)
+
+    p_cg = sub.add_parser(
+        "compare-groups", help="a multiparticle run with the networks of the groups against the "
+                               "same run through the field maps")
+    _add_deck_args(p_cg)
+    p_cg.add_argument("--n-particles", type=int, default=10_000, dest="n_particles",
+                      help="macroparticles (default 10000)")
+    p_cg.add_argument("--nx", type=int, help="space-charge grid size")
+    p_cg.add_argument("--sc-method", dest="sc_method", metavar="NAME",
+                      help="named space-charge method, as for run")
+    p_cg.add_argument("--sc", action="append", default=[], metavar="NAME=VALUE",
+                      help="generic SpaceChargeConfig override (repeatable)")
+    p_cg.add_argument("--seed", type=int, default=42)
+    p_cg.add_argument("--outside-range", choices=("maps", "network"), default=None,
+                      dest="outside_range",
+                      help="a particle outside the trained range goes through the field maps "
+                           "(default), or the network answers for it too")
+    p_cg.add_argument("--out", default=None, help="also a figure, into this PNG file")
+    p_cg.set_defaults(fn=_cmd_compare_groups)
+
     args = parser.parse_args(argv)
     apply_threads_arg(args)
+    if args.cmd in ("groups", "train-groups", "compare-groups"):
+        try:
+            return args.fn(args)
+        except (OSError, ValueError, KeyError, RuntimeError, ArithmeticError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        except KeyboardInterrupt:                   # (before a training has begun, or in a comparison)
+            print("stopped", file=sys.stderr)
+            return 130
     return args.fn(args)
 
 

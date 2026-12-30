@@ -214,6 +214,7 @@ nav:
       - CLI: 13_surrogates/03_cli.md
       - Python API: 13_surrogates/04_python_api.md
       - Training guide: 13_surrogates/05_training_guide.md
+      - Groups of superposed field maps: 13_surrogates/06_groups.md
   - AI Assistant (optional):
       - Overview: 14_assistant/01_assistant.md
   - Multibunch:

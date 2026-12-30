@@ -52,7 +52,10 @@ print(f"σ_x at end (mean ± 1σ): {sx_mean[-1]:.3f} ± {sx_std[-1]:.3f}")
    [DC mode](../05_space_charge/04_dc_mode.md#dc-aware-envelope-solver))
    and uses the registered surrogates
    when the design lattice with them agrees with the native run (see
-   [A study and its surrogates](../13_surrogates/01_overview.md#a-study-and-its-surrogates)).
+   [A study and its surrogates](../13_surrogates/01_overview.md#a-study-and-its-surrogates));
+   a multiparticle study uses the registered networks of
+   [groups of superposed field maps](../13_surrogates/06_groups.md#in-studies)
+   in the same way.
 4. Keeps the seed's recorder (a `DiagnosticRecorder`, or the
    `EnvelopeResults` of an envelope study; whole seeds only).
 5. Returns an `ErrorStudyResults` that aggregates across seeds on

@@ -8,6 +8,12 @@ parameter scans, matching loops, and tolerance studies where the
 same field map gets pushed thousands of times with small parameter
 shifts.
 
+!!! note "Groups of superposed field maps"
+    This page and the next four are about single field maps in envelope runs.
+    A group of `SUPERPOSE_MAP` cards has a network of another kind, for
+    multiparticle runs with space charge:
+    [Networks for groups of superposed field maps](06_groups.md).
+
 ## TL;DR
 
 * **What's surrogatable**: `FieldMap3D` (3-D Cartesian) and
@@ -182,9 +188,11 @@ that element native at every point.
 A failure study first runs its design lattice natively and with the
 registered surrogates, and uses them only if every exit rms size and
 emittance (σx, σy, σφ, σW, εx, εy, εz) of the two runs agrees within 0.5 %.
-Otherwise, in a multiparticle study (the surrogate path is linear inside a
-cavity) and with the Sacherer envelope (which never asks them), it runs
-native; its compensations run native in every case.  The Failure Study tab's
+Otherwise, and with the Sacherer envelope (which never asks them), it runs
+native; its compensations run native in every case.  In a multiparticle study
+the weights of single maps are not used (their path is linear inside a cavity);
+the networks of [groups of superposed maps](06_groups.md#in-studies) are, after
+a check of their own.  The Failure Study tab's
 status line says which, and why.
 A Parameter Scan (Tools menu) runs the same check; its status line counts
 the network answers over its points, and its tooltip gives the check and the
@@ -201,8 +209,9 @@ difference.  It gives each seed's exit values as run (`exit_raw`) and, for a
 seed the network answered as it answered the design lattice, as the native
 design value plus the network's change from its own design value
 (`exit_corrected`; None for the other seeds).  A multiparticle error study
-runs native.  A parameter study of the Study tab and a reliability campaign
-of the GUI run native for now and say so.
+uses the networks of [groups of superposed maps](06_groups.md#in-studies) only,
+and counts their answers per seed in the same way.  A parameter study of the
+Study tab and a reliability campaign of the GUI run native for now and say so.
 
 A failure sweep (`python -m linac_gen failures`) and a reliability campaign
 (`python -m linac_gen reliability run`) from the command line run their
@@ -220,8 +229,9 @@ overrides: nothing is decided again in a worker.  Each row then carries the
 network's answers (`surrogate_calls`) and the traversals left native, by
 reason (`surrogate_refused`), the same serially and in parallel.  Weights not
 in a folder, or unreadable or changed on disk since, run native in the
-workers, with a warning; a multiparticle run, an orbit correction and a
-compensation run native in every case.  A campaign records the choice
+workers, with a warning; an orbit correction and a compensation run native in
+every case.  In multiparticle runs `--surrogates` means the networks of
+[groups of superposed maps](06_groups.md).  A campaign records the choice
 (`surrogates.json`, and `summary.json`'s `surrogates`), and a resume with
 another one stops: `--force` starts over.
 

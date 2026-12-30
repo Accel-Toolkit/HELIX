@@ -7,6 +7,10 @@ files).  ``reliability run <job dir>`` on the remote executes the pending
 items with resume.  ``import_results`` checks both hashes and every
 item's status / results file before copying into the campaign, never
 overwrites an ``ok`` item, and writes ``import.json``.
+
+A campaign whose forward runs use surrogates (``reliability run
+--surrogates``) says so in ``surrogates.json``; the job takes that along,
+and an import refuses runs that were made otherwise than the campaign's.
 """
 from __future__ import annotations
 
@@ -17,9 +21,31 @@ from pathlib import Path
 
 from linac_gen.reliability.spec import spec_sha256
 
-__all__ = ["export_job", "import_results"]
+__all__ = ["export_job", "import_results", "surrogate_model", "surrogate_words", "surrogates_record"]
 
 _JOB_KIND = "linac_gen_reliability_job"
+
+
+def surrogates_record(folder) -> dict | None:
+    """What ``reliability run --surrogates`` wrote of its choice into a campaign's or a job's folder; None without."""
+    try:
+        choice = json.loads((Path(folder) / "surrogates.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return choice if isinstance(choice, dict) else None
+
+
+def surrogate_model(choice) -> tuple:
+    """What a recorded choice makes a campaign's forward runs: the weights they use, or none (native)."""
+    if not choice or not choice.get("use"):
+        return ()
+    return tuple(tuple(w) for w in choice.get("weights") or ())
+
+
+def surrogate_words(choice) -> str:
+    if not surrogate_model(choice):
+        return "natively"
+    return f"with the surrogates of {','.join(choice.get('surrogates') or ())}"
 
 
 def _relative_lattice_layout(campaign, job_dir: Path, bundle_fields: bool) -> str:
@@ -80,7 +106,7 @@ def export_job(campaign, job_dir, *, legs=None, bundle_fields: bool = False) -> 
         if p.name != "manifest.json" and not json.loads(p.read_text(encoding="utf-8")):
             continue                              # an empty dynamic wave is not a plan
         shutil.copy2(p, job_dir / "plan" / p.name)
-    for name in ("pins.json", "circuits.json"):
+    for name in ("pins.json", "circuits.json", "surrogates.json"):
         if (campaign.dir / name).exists():
             shutil.copy2(campaign.dir / name, job_dir / name)
     draws = campaign.legs_dir / "imperfections" / "draws"
@@ -108,11 +134,18 @@ def export_job(campaign, job_dir, *, legs=None, bundle_fields: bool = False) -> 
            "expected": expected}
     (job_dir / "job.json").write_text(json.dumps(job, indent=1) + "\n", encoding="utf-8")
     legs_opt = ",".join(legs)
+    choice = surrogates_record(campaign.dir)
+    with_them, needed = "", ""
+    if surrogate_model(choice):
+        with_them = f" --surrogates {','.join(choice.get('surrogates') or ('auto',))}"
+        needed = ("The campaign's runs use surrogates, so the job's have to: --surrogates names their folders, which\n"
+                  "the compute machine needs as they are here.  Runs made without them are not imported.\n\n")
     (job_dir / "README.txt").write_text(
         "HELIX reliability job\n\n"
         f"Legs: {legs_opt}\n\n"
         f"Run on the compute machine (resume-by-default; the legs above are the default):\n"
-        f"    PYTHONPATH=.:gui python -m linac_gen reliability run {job_dir.name} --legs {legs_opt} --parallel N\n\n"
+        f"    PYTHONPATH=.:gui python -m linac_gen reliability run {job_dir.name} --legs {legs_opt} --parallel N"
+        f"{with_them}\n\n{needed}"
         f"Then copy the folder back and import into the campaign:\n"
         f"    python -m linac_gen reliability import {job_dir.name} --into {campaign.dir}\n",
         encoding="utf-8")
@@ -195,12 +228,25 @@ def import_results(job_dir, campaign, *, allow_partial: bool = False) -> dict:
                                              [f for f in files if f[1].exists()])
     if mixed:
         bad.append(f"{mixed[0]}  Run the job with the HELIX and the options that made the campaign's own runs.")
+    # and one way of making the forward runs, with the campaign's surrogates or natively
+    mp = (spec.forward or {}).get("mode") == "mp"
+
+    def forward(it) -> bool:
+        return it.get("kind") == "point" and campaign._is_multiparticle(it) == mp
+
+    theirs, ours = surrogates_record(job_dir), surrogates_record(campaign.dir)
+    other = any(forward(it) for it, _src in to_copy) and surrogate_model(theirs) != surrogate_model(ours)
+    if other and any(forward(it) and campaign._is_complete(it) for it in by_id.values()):
+        bad.append(f"its runs were made {surrogate_words(theirs)}, the campaign's own {surrogate_words(ours)}")
     # validate everything first: a refused import copies nothing
     if bad:
         raise RuntimeError("job results refused:\n  - " + "\n  - ".join(bad))
     if missing and not allow_partial:
         raise RuntimeError(f"{len(missing)} expected item(s) missing from the job "
                            f"(use --allow-partial to import the rest): {', '.join(missing[:8])}")
+    if other:                                     # the campaign has none of these runs yet: it goes on as the job began
+        (campaign.dir / "surrogates.json").write_text(json.dumps(theirs or {"use": False}, indent=1) + "\n",
+                                                      encoding="utf-8")
     for it, src_status in to_copy:
         dst_status = campaign._status_path(it)
         dst_status.parent.mkdir(parents=True, exist_ok=True)

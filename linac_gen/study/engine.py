@@ -387,8 +387,12 @@ class StudyManager:
                 on_run_done(run, row)
 
         if serial or (max_workers or 1) <= 1:
-            run_scan_points_serial(points, on_done=_on_done,
-                                   should_stop=should_stop)
+            # (no design check stands behind a study's runs: groups of superposed maps go
+            # through their field maps, here as in the pool's workers, which know no networks)
+            from linac_gen.tracking.tracker import through_field_maps
+            with through_field_maps():
+                run_scan_points_serial(points, on_done=_on_done,
+                                       should_stop=should_stop)
         else:
             run_scan_points(points, on_done=_on_done,
                             max_workers=max_workers,

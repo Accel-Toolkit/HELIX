@@ -1307,6 +1307,11 @@ class SurrogatesTab(QWidget):
         # it stays usable.
         v.addWidget(self._table)
 
+        # ---- groups of superposed field maps: networks of their own --
+        from linac_gen_gui.interphase.tabs.surrogate_groups import GroupsSection
+        self.groups_section = GroupsSection(state)
+        v.addWidget(self.groups_section)
+
         # ---- M7: Multi-particle surrogates (collapsible) -----------
         # Opt-in MP-mode engagement of the SAME trained surrogates.
         # Collapsed by default so the existing envelope workflow stays
@@ -1520,6 +1525,7 @@ class SurrogatesTab(QWidget):
         if (lattice is not None and lattice is self._rows_lattice
                 and self._beam_species() == self._discovered_species):
             self._on_lattice_edited(lattice)
+            self.groups_section.refresh()
             return
         self._rows_lattice = lattice
         self._discovered_species = self._beam_species()
@@ -1544,6 +1550,7 @@ class SurrogatesTab(QWidget):
         # surrogates, registering them under the new lattice hash.
         from linac_gen.surrogates import registry as _surr_reg
         _surr_reg.clear()
+        self.groups_section.start_over()
         self._refresh_table()
         if lattice is None:
             self._discovered_from = None        # nothing to keep alive
@@ -1874,7 +1881,7 @@ class SurrogatesTab(QWidget):
             except Exception:    # noqa: BLE001
                 pass
         # 2. Workers.
-        out = []
+        out = self.groups_section.shutdown_begin()
         candidates = [getattr(self, "_worker", None),
                       getattr(self, "_env_compare_worker", None),
                       getattr(self, "_mp_compare_worker", None)]

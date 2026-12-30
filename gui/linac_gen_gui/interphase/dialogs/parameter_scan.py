@@ -248,9 +248,10 @@ class _ScanWorker(QThread):
         except Exception:
             pass
         try:
-            # the registered surrogates answer in the scan only if the design lattice with
-            # them agrees with the native run (a multiparticle scan, or a Sacherer one, runs
-            # native); an element whose weights hold the scanned setting fixed runs native
+            # the registered surrogates (in a multiparticle scan the networks of groups of
+            # superposed maps) answer in the scan only if the design lattice with them agrees
+            # with the native run (a Sacherer scan runs native); an element whose weights hold
+            # the scanned setting fixed runs native
             # at every point, so the scan is one model; the points count what the weights do
             from linac_gen.surrogates import registry
             from linac_gen.surrogates.base import tally
@@ -264,7 +265,9 @@ class _ScanWorker(QThread):
                     self.surrogates = check_design(
                         self._lattice, self._beam,
                         mode="envelope" if self.mode == "env" else "mp",
-                        env_solver=str(self.convergence.get("env_solver", "matrix")).lower())
+                        env_solver=str(self.convergence.get("env_solver", "matrix")).lower(),
+                        should_stop=lambda: self._abort,
+                        sc_config=None if self.mode == "env" else self._mp_space_charge(self._beam))
                 except Exception as exc:          # noqa: BLE001 - the scan runs native
                     self.surrogates = runs_native(
                         f"the check of the design lattice failed ({type(exc).__name__}: {exc})")
@@ -378,30 +381,30 @@ class _ScanWorker(QThread):
             pass
         return _reduce(getattr(res, self.out_attr, None), self.out_reducer)
 
-    def _run_mp(self, lat, cfg) -> Optional[float]:
+    def _mp_space_charge(self, cfg):
+        """The space charge of a multiparticle point (None without current)."""
         from linac_gen.core.config import SpaceChargeConfig
-        from linac_gen.core.simulation import Simulation
-        from linac_gen.distributions.factory import create_beam
-
-        beam = create_beam(cfg, seed=42)
+        if not cfg.current > 0:
+            return None
         base = self.convergence.get("sc_config")
         if base is not None:
             # the Numerics tab's full configuration (grid mode, engine,
             # CSR, method included)
-            sc = base if cfg.current > 0 else None
-        else:
-            nx = int(self.convergence.get("nx", 48))
-            ext = float(self.convergence.get("grid_extent", 5.0))
-            backend = str(self.convergence.get("backend", "auto"))
-            green_kind = str(self.convergence.get("green_kind", "igf"))
-            kernel = str(self.convergence.get("kernel", "cic"))
-            dc_kernel = str(self.convergence.get("dc_kernel", "uniform"))
-            sc = (SpaceChargeConfig(nx=nx, ny=nx, nz=nx, grid_extent=ext,
-                                    use_gpu=backend,
-                                    green_kind=green_kind, kernel=kernel,
-                                    dc_kernel=dc_kernel)
-                  if cfg.current > 0 else None)
-        sim = Simulation(lat, beam, space_charge=sc, record_substeps=False)
+            return base
+        nx = int(self.convergence.get("nx", 48))
+        return SpaceChargeConfig(
+            nx=nx, ny=nx, nz=nx, grid_extent=float(self.convergence.get("grid_extent", 5.0)),
+            use_gpu=str(self.convergence.get("backend", "auto")),
+            green_kind=str(self.convergence.get("green_kind", "igf")),
+            kernel=str(self.convergence.get("kernel", "cic")),
+            dc_kernel=str(self.convergence.get("dc_kernel", "uniform")))
+
+    def _run_mp(self, lat, cfg) -> Optional[float]:
+        from linac_gen.core.simulation import Simulation
+        from linac_gen.distributions.factory import create_beam
+
+        beam = create_beam(cfg, seed=42)
+        sim = Simulation(lat, beam, space_charge=self._mp_space_charge(cfg), record_substeps=False)
         res = sim.run()
         # Same rule as the envelope branch: the recorder's ref_frequency
         # is a per-row list — backfill only if absent, never clobber.

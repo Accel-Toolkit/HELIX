@@ -21,7 +21,7 @@ from pathlib import Path
 
 from linac_gen.assist.tools import (
     TOOLS, WorkContext, _capture, _ctx_provenance, _err, _local_path,
-    _need, _ok, _refused, _tool,
+    _need, _ok, _refused, _through_maps, _tool,
 )
 
 _ = (TOOLS, WorkContext)     # registry import side-effect anchors
@@ -245,11 +245,14 @@ def _run_study(ctx, action: str = "run", study_dir: str = "",
         except Exception:                               # noqa: BLE001
             pass
 
+    through_maps, map_warns = _through_maps(mgr.spec.mode == "mp")
+
     def _execute():
-        return mgr.run(max_workers=int(max_workers),
-                       retry_failed=bool(retry_failed),
-                       progress_cb=_progress,
-                       should_stop=should_abort)
+        with through_maps():
+            return mgr.run(max_workers=int(max_workers),
+                           retry_failed=bool(retry_failed),
+                           progress_cb=_progress,
+                           should_stop=should_abort)
 
     out, refusal, _w = _capture(_execute)
     if refusal:
@@ -268,5 +271,5 @@ def _run_study(ctx, action: str = "run", study_dir: str = "",
             "observables": [o.name for o in mgr.spec.observables]}
     warnings = resume_note + \
         ([f"{failed} run(s) failed — re-run with retry_failed=true to "
-          "re-queue them"] if failed else [])
+          "re-queue them"] if failed else []) + map_warns
     return _ok(data, _ctx_provenance(ctx), warnings)

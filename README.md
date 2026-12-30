@@ -194,7 +194,7 @@ GUI package lives in the repository, not on PyPI.
 | **Error studies** | Monte-Carlo misalignment / RF jitter · SVD orbit correction · failure studies |
 | **AI assistant** | Optional 53-tool assistant with offline voice, guided tour, training drills, sandboxed Python |
 | **Differentiable** | PyTorch autograd transfer-matrix path · gradient-based matching · exact knob sensitivities |
-| **Surrogates** | Train and serve neural-network surrogate models of lattice sections |
+| **Surrogates** | Train and serve neural-network surrogate models of field maps and of whole groups of superposed field maps, with space charge |
 | **Backtracking** | Exact reverse tracking (`untrack`) — reconstruct the input beam from the output |
 
 ## Built-in AI assistant

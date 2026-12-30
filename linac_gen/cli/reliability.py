@@ -109,21 +109,16 @@ def _legs(args):
     return legs
 
 
-def _surrogate_model(choice) -> tuple:
-    """What a recorded ``--surrogates`` choice makes the campaign's envelope runs: the weights
-    they use, or none (native)."""
-    if not choice or not choice.get("use"):
-        return ()
-    return tuple(tuple(w) for w in choice.get("weights") or ())
-
-
-def _surrogate_words(choice) -> str:
-    if not _surrogate_model(choice):
-        return "natively"
-    return f"with the surrogates of {','.join(choice.get('surrogates') or ())}"
-
-
 def run(args) -> int:
+    if not getattr(args, "surrogates", None):
+        return _run(args)
+    from linac_gen.surrogates import registry
+    with registry.kept():                             # what this campaign registers is its own
+        registry.clear()
+        return _run(args)
+
+
+def _run(args) -> int:
     if args.verb == "selftest":
         return _selftest(args)
     if not args.target:
@@ -234,9 +229,9 @@ def run(args) -> int:
         eta = f", ETA {p.eta_s / 60.0:.1f} min" if p.eta_s else ""
         print(f"[reliability] {p.leg}/{p.phase}: {p.done}/{p.total} ({p.failed} failed){eta}", flush=True)
 
-    # --surrogates: the weights, the design check of the campaign's envelope runs in this
+    # --surrogates: the weights, the design check of the campaign's forward runs in this
     # process, and what the pool's workers register for them (a serial campaign uses this
-    # process's registry, as the check left it); its multiparticle runs and its
+    # process's registry, as the check left it); its runs in the other mode and its
     # compensations run native
     import contextlib
     context = contextlib.nullcontext()
@@ -247,10 +242,15 @@ def run(args) -> int:
             from linac_gen.surrogates.transport import study_spec
             lat, cfg, _conv = c._load()
             forward = c.spec.forward or {}
+            design = None                # multiparticle runs: checked as the campaign makes them
+            if forward.get("mode") == "mp":
+                from linac_gen.reliability.points import make_point
+                design = make_point(c.spec, str(c.input_path), mode="mp",
+                                    tracewin_ini=c.spec.tracewin_ini)
             check, spec, notes = study_spec(
                 lat, cfg, common.lattice_file_of(c.input_path), args.surrogates,
                 mode=forward.get("mode", "envelope"),
-                env_solver=forward.get("env_solver", "matrix"))
+                env_solver=forward.get("env_solver", "matrix"), point=design)
         except (OSError, ValueError, RuntimeError, KeyError) as exc:
             print(f"error: surrogates: {exc}", file=sys.stderr)
             return 2
@@ -261,17 +261,19 @@ def run(args) -> int:
         c.surrogates = spec or None
         context = study_surrogates(check)
         choice = {"surrogates": list(args.surrogates), "use": bool(check.use), "note": check.note,
-                  "weights": sorted([e.element_key, e.weights_sha256] for e in spec.entries)}
+                  "weights": sorted([[e.element_key, e.weights_sha256] for e in spec.entries]
+                                    + [[e.element_name, e.stamp]
+                                       for e in getattr(spec, "networks", ())])}
     # a campaign's runs are all made one way: with the weights it recorded, or natively
-    recorded = c.dir / "surrogates.json"
-    try:
-        before = json.loads(recorded.read_text(encoding="utf-8")) if recorded.exists() else None
-    except (OSError, json.JSONDecodeError):
-        before = None
-    started = (not args.force) and todo < total
-    if started and _surrogate_model(before) != _surrogate_model(choice):
-        print(f"error: this campaign's runs were made {_surrogate_words(before)}, and this run "
-              f"would make the rest {_surrogate_words(choice)}: run it as it was, or with "
+    from linac_gen.reliability.jobs import surrogate_model, surrogate_words, surrogates_record
+    recorded, before = c.dir / "surrogates.json", surrogates_record(c.dir)
+    # (the finished forward runs of every leg count, not only of the legs asked for now)
+    from linac_gen.reliability.campaign import LEGS
+    redone = (tuple(legs) if legs else LEGS) if args.force else ()
+    started = ((not args.force) and todo < total) or c._forward_done(redone)
+    if started and surrogate_model(before) != surrogate_model(choice):
+        print(f"error: this campaign's runs were made {surrogate_words(before)}, and this run "
+              f"would make the rest {surrogate_words(choice)}: run it as it was, or with "
               "--force to start over", file=sys.stderr)
         return 2
     if choice is not None:

@@ -41,7 +41,7 @@ from typing import Iterable, Optional
 import numpy as np
 
 from linac_gen.errors.error_model import _BPM_NOISE_STREAM, stream_entropy
-from linac_gen.tracking.tracker import Tracker
+from linac_gen.tracking.tracker import Tracker, through_field_maps
 from linac_gen.units import SVD_RCOND_DEFAULT
 
 _log = logging.getLogger(__name__)
@@ -51,6 +51,7 @@ _log = logging.getLogger(__name__)
 # Public entry point
 # ---------------------------------------------------------------------------
 
+@through_field_maps()
 def apply_correction(lattice, beam_factory, bpm_pattern="BPM_*",
                      steerer_pattern="STEER_*", method="one_to_one",
                      bpm_noise=0.0, rcond: Optional[float] = None,

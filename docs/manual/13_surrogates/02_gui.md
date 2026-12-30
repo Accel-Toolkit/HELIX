@@ -234,6 +234,14 @@ tracker.  Controls:
   reports speedup and σ differences.  Run it after every toggle
   change.
 
+### 8. Groups of superposed field maps
+
+The section **Groups of superposed field maps** has a table of its own for the
+lattice's `SUPERPOSE_MAP` groups, with buttons to train their networks and to
+compare a run with them against the field maps.  They serve multiparticle runs
+with space charge and need no further switch:
+[Networks for groups of superposed field maps](06_groups.md#in-the-window).
+
 ## Behaviour on lattice edits
 
 An edit of the lattice in hand — an inspector change, an undo — keeps the
@@ -273,7 +281,9 @@ another folder):
   bindings from the *previous* lattice — stale now),
 * **clears the runtime registry**,
 * re-runs auto-discovery against the new lattice's hash dir,
-* fills the dropdown with the new lattice's field maps.
+* fills the dropdown with the new lattice's field maps,
+* looks for the networks of its groups of superposed field maps; tick **Use**
+  again for them too.
 
 The registry clear is deliberate: the envelope hook looks surrogates
 up by *element name* only, so a surrogate registered under project

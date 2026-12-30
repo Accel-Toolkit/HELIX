@@ -12,8 +12,8 @@ authors:
   - family-names: Pathak
     given-names: Abhishek
     affiliation: "Fermi National Accelerator Laboratory"
-version: "1.26.5"
-date-released: 2026-12-28
+version: "1.27.0"
+date-released: 2026-12-30
 repository-code: "https://github.com/Accel-Toolkit/HELIX"
 url: "https://github.com/Accel-Toolkit/HELIX"
 keywords:

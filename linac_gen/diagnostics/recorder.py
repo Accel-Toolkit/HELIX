@@ -137,6 +137,10 @@ def stat_particles(beam, one_period: bool = True) -> np.ndarray:
 class DiagnosticRecorder:
     """Records beam diagnostics at each tracking step."""
 
+    #: what the networks of groups of superposed field maps did in the run, one entry per group
+    #: (``surrogates.groups.GroupWalk.report``); empty for a run in which none was in use
+    group_networks: tuple = ()
+
     def __init__(self):
         self.s = []
         self.sigma_x = []

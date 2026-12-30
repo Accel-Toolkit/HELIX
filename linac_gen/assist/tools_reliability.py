@@ -22,7 +22,7 @@ from pathlib import Path
 
 from linac_gen.assist.tools import (
     TOOLS, WorkContext, _capture, _ctx_provenance, _err, _local_path,
-    _need, _ok, _refused, _tool,
+    _need, _ok, _refused, _through_maps, _tool,
 )
 
 _ = (TOOLS, WorkContext)     # registry import side-effect anchors
@@ -195,9 +195,12 @@ def _run_reliability(ctx, action: str = "run", campaign_dir: str = "",
         except Exception:                               # noqa: BLE001
             pass
 
+    through_maps, map_warns = _through_maps(True)
+
     def _execute():
-        return c.run(legs, max_workers=int(max_workers), retry_failed=bool(retry_failed),
-                     progress_cb=_progress, should_stop=should_abort)
+        with through_maps():
+            return c.run(legs, max_workers=int(max_workers), retry_failed=bool(retry_failed),
+                         progress_cb=_progress, should_stop=should_abort)
     out, refusal, _w = _capture(_execute)
     if refusal:
         return refusal
@@ -215,5 +218,5 @@ def _run_reliability(ctx, action: str = "run", campaign_dir: str = "",
                               ("n_seeds", "transmission_mean", "transmission_min")},
             "availability": summary.get("availability")}
     warnings = ([f"{failed} item(s) failed — re-run with retry_failed=true to re-queue"]
-                if failed else [])
+                if failed else []) + map_warns
     return _ok(data, _ctx_provenance(ctx), warnings=warnings)

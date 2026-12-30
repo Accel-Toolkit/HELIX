@@ -1,5 +1,8 @@
 # Surrogates Python API
 
+(Single field maps.  The networks of groups of superposed maps:
+[From Python](06_groups.md#from-python).)
+
 The full surrogate library lives in `linac_gen.surrogates`.  Five
 small modules cover training, persistence, registration,
 comparison, and the per-element surrogate class itself.

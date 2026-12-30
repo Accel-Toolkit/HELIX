@@ -853,26 +853,25 @@ class ErrorStudy:
             )
         n_requested = int(self.n_seeds)
         envelope = self.mode == "envelope"
-        # The registered surrogates: an envelope study uses them if its design lattice with
-        # them agrees with the native run; a multiparticle study runs native.  With the
-        # registry never imported nothing can be registered, and a multiparticle study then
-        # leaves the surrogate package (and torch) unloaded.
+        # The registered surrogates, if the design lattice with them agrees with the native
+        # run: single maps' weights in an envelope study, the networks of groups of superposed
+        # maps in a multiparticle one.  With the registry never imported nothing can be
+        # registered, and a multiparticle study then leaves the surrogate package (and torch)
+        # unloaded.
         import contextlib
         import sys
         if envelope or "linac_gen.surrogates.registry" in sys.modules:
-            from linac_gen.surrogates.study_check import (
-                check_design,
-                runs_native,
-                study_surrogates,
-            )
-            surrogates = (check_design(self.lattice, self.beam_config, mode="envelope",
-                                       env_solver=self.env_solver, should_stop=should_stop)
-                          if envelope else
-                          runs_native("a multiparticle study runs native (the surrogate path "
-                                      "is linear inside a cavity)"))
+            from linac_gen.surrogates.study_check import check_design, study_surrogates
+            surrogates = check_design(
+                self.lattice, self.beam_config, mode=self.mode, env_solver=self.env_solver,
+                should_stop=should_stop,
+                track=None if envelope else (
+                    lambda lattice, beam: self._mp_seed(lattice, beam, should_stop)))
             context = study_surrogates(surrogates)
         else:
-            surrogates, context = NO_SURROGATES, contextlib.nullcontext()
+            # (nothing is in use now; what another thread puts in use while the seeds run is not theirs either)
+            from linac_gen.tracking.tracker import through_field_maps
+            surrogates, context = NO_SURROGATES, through_field_maps()
         with context:
             counted = self._seed_loop(n_requested, envelope, surrogates.use, should_stop,
                                       progress_cb, all_results, all_corrections)
@@ -885,9 +884,9 @@ class ErrorStudy:
 
     def _seed_loop(self, n_requested, envelope, with_surrogates, should_stop, progress_cb,
                    all_results, all_corrections) -> list:
-        """The seeds of :meth:`run`, into ``all_results`` and ``all_corrections``; for an
-        envelope study with surrogates, ``[(seed, lattice, beam config, answers, {reason:
-        refusals})]`` per seed, counted in this thread (``base.tally``), the first seeds'
+        """The seeds of :meth:`run`, into ``all_results`` and ``all_corrections``; for a
+        study with surrogates, ``[(seed, lattice, beam config, answers, {reason: refusals})]``
+        per seed, counted in this thread (``base.tally``), an envelope study's first seeds'
         lattice and config kept for the native check.  The orbit correction runs native: the
         kicks are the native study's."""
         counted = []
@@ -945,18 +944,12 @@ class ErrorStudy:
                     counted.append((seed, kept[0], kept[1], tally.calls, dict(tally.refused)))
             else:
                 beam = create_beam(beam_cfg, seed=seed + 1000)
-                # 4. Optional PIC solver
-                pic = None
-                if self.sc_config:
-                    from linac_gen.pic.factory import make_sc_solver
-                    pic = make_sc_solver(self.sc_config)
-                # 5. Track — forward the stop hook so cancellation lands at
-                #    the next element instead of the next seed.
-                tracker = Tracker(lattice_copy, beam, pic_solver=pic,
-                                  should_abort=should_stop)
-                recorder = tracker.run()
-                if getattr(tracker, "aborted", False):
+                with _tally_if(with_surrogates) as tally:
+                    recorder = self._mp_seed(lattice_copy, beam, should_stop)
+                if recorder is None:
                     break   # truncated recorder — never aggregate it
+                if with_surrogates:
+                    counted.append((seed, None, None, tally.calls, dict(tally.refused)))
             # Whole seed completed: commit recorder + correction together
             # so the two lists stay index-aligned.
             all_results.append(recorder)
@@ -964,6 +957,18 @@ class ErrorStudy:
             if progress_cb is not None:
                 progress_cb(i + 1, n_requested)
         return counted
+
+    def _mp_seed(self, lattice_copy, beam, should_stop):
+        """One seed's tracking (space charge from ``sc_config``), or None when it was stopped:
+        the stop hook is forwarded, so cancellation lands at the next element instead of the
+        next seed."""
+        pic = None
+        if self.sc_config:
+            from linac_gen.pic.factory import make_sc_solver
+            pic = make_sc_solver(self.sc_config)
+        tracker = Tracker(lattice_copy, beam, pic_solver=pic, should_abort=should_stop)
+        recorder = tracker.run()
+        return None if getattr(tracker, "aborted", False) else recorder
 
     def _envelope_seed(self, lattice_copy, beam_cfg, should_stop):
         """One seed's envelope run (``env_solver``, the config's current), or None when it
@@ -987,17 +992,17 @@ class ErrorStudy:
         return res
 
     def _report_surrogates(self, results, counted, should_stop=None) -> None:
-        """What an envelope study with surrogates says of them, on ``results``: per seed the
-        network's answers (``surrogate_calls``) and the traversals left to the native element
-        by reason (``native_traversals``), with a warning when more than ``OUT_OF_RANGE_WARN``
-        of the traversals the network would answer in a seed (its answers and those outside
-        the trained range) fall outside it; the first ``NATIVE_CHECK_SEEDS`` seeds run again
-        natively (``native_check``: the largest exit difference; skipped after a stop);
-        each seed's exit values as run (``exit_raw``) and, for a seed the network answered as
-        it answered the design lattice (the same answers and refusals), as the native design
-        value plus the network's change from its own design value (``exit_corrected``; None
-        for another seed: some of its traversals ran native, and the design offset is not
-        all the network's)."""
+        """What a study with surrogates says of them, on ``results``: per seed the network's
+        answers (``surrogate_calls``) and the traversals left to the native element by reason
+        (``native_traversals``), with a warning when more than ``OUT_OF_RANGE_WARN`` of the
+        traversals the network would answer in a seed (its answers and those outside the
+        trained range) fall outside it.  An envelope study further: the first
+        ``NATIVE_CHECK_SEEDS`` seeds run again natively (``native_check``: the largest exit
+        difference; skipped after a stop); each seed's exit values as run (``exit_raw``) and,
+        for a seed the network answered as it answered the design lattice (the same answers
+        and refusals), as the native design value plus the network's change from its own
+        design value (``exit_corrected``; None for another seed: some of its traversals ran
+        native, and the design offset is not all the network's)."""
         results.surrogate_calls = [c[3] for c in counted]
         results.native_traversals = [c[4] for c in counted]
         results.outside_range = []
@@ -1017,6 +1022,8 @@ class ErrorStudy:
                 f"outside their trained range (up to {100 * max(flagged):.0f} %); those ran "
                 "native, so the surrogates answered less of the study than of its design lattice",
                 stacklevel=4)
+        if self.mode != "envelope":
+            return
         raw = [exit_values(r) for r in results._recorders]
         design = results.surrogates
         design_n, design_s = design.native, design.surrogate

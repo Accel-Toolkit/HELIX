@@ -80,6 +80,7 @@ def add_arguments(p) -> None:
     p.add_argument("--env-solver", choices=("matrix", "sacherer"),
                    default="matrix", dest="env_solver")
     p.add_argument("--seed", type=int, default=42, help="RNG seed")
+    common.add_surrogates_argument(p)
     p.add_argument("-q", "--quiet", action="store_true")
 
 
@@ -199,14 +200,38 @@ def run(args) -> int:
     if not args.quiet:
         print(f"[scan] {len(points)} point(s), mode={args.mode}, "
               f"parallel={args.parallel}")
+    # --surrogates: checked on the scan's fixed settings, without the values it varies
+    import contextlib
+    kept = contextlib.nullcontext()
+    if args.surrogates:
+        try:
+            design = common.build_scan_point(
+                args.input, beam_overrides=fixed_beam, element_overrides=fixed_elem,
+                sc_overrides=fixed_sc, mode=args.mode, env_solver=args.env_solver,
+                seed=args.seed, cli=fixed_cli, tracewin_ini=args.tracewin_ini, notes=[])
+            # (an element that is not there is said now, not after the check's two runs)
+            from linac_gen.parallel.scan_pool import worker_lattice
+            there = worker_lattice(points[0])
+            for selector, value in points[0].element_overrides:
+                common.apply_element_override(there, selector, value)
+            points = common.use_surrogates(points, design, args.surrogates, "scan", args.quiet)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"error: surrogates: {exc}", file=sys.stderr)
+            return 2
+        except Exception as exc:                            # noqa: BLE001 - its runs, as below
+            print(f"error: scan failed: {exc}", file=sys.stderr)
+            return 1
+        from linac_gen.surrogates import registry
+        kept = registry.kept()
     try:
         from linac_gen.parallel.scan_pool import (
             run_scan_points, run_scan_points_serial,
         )
-        if args.parallel > 1:
-            results = run_scan_points(points, max_workers=args.parallel)
-        else:
-            results = run_scan_points_serial(points)
+        with kept:
+            if args.parallel > 1:
+                results = run_scan_points(points, max_workers=args.parallel)
+            else:
+                results = run_scan_points_serial(points)
     except Exception as exc:                                # noqa: BLE001
         print(f"error: scan failed: {exc}", file=sys.stderr)
         return 1
@@ -216,13 +241,14 @@ def run(args) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow([*vary_names, *_METRICS])
+        asked = any(p.surrogates for p in points)      # (a column only a scan with them has)
+        w.writerow([*vary_names, *_METRICS, *(["surrogate_calls"] if asked else [])])
         for combo, res in zip(combos, results):
             row = list(combo)
             for m in _METRICS:
                 v = res.get(m)
                 row.append("" if v is None else f"{v:.8g}")
-            w.writerow(row)
+            w.writerow([*row, *([res.get("surrogate_calls", 0)] if asked else [])])
     if not args.quiet:
         print(f"[scan] wrote {out}  ({len(results)} rows)")
     return 0

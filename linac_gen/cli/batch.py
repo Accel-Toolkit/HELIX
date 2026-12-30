@@ -30,7 +30,41 @@ def add_arguments(p) -> None:
                    help="output directory for batch_summary.csv (default .)")
     p.add_argument("--parallel", type=int, default=1,
                    help="worker processes (>1 → process pool)")
+    common.add_surrogates_argument(p)
     p.add_argument("-q", "--quiet", action="store_true")
+
+
+#: what of a beam decides whether the networks of groups of superposed maps stand for it (the
+#: rest -- its size, current and particles -- does not: they are for single particles)
+_REFERENCE = ("species", "energy", "frequency", "source", "distribution_file")
+
+
+def _with_surrogates(points, folders, quiet: bool = False) -> list:
+    """The jobs' points with the surrogates of ``folders``, on the lattice without the jobs' own
+    element settings: one check per input, mode, beam, steps and space charge; of multiparticle
+    jobs, whose check costs two runs, one per input, steps and reference particle, with the
+    beam and the space charge of the first job."""
+    from dataclasses import replace
+
+    def kind(p) -> str:
+        p = replace(p, seed=42, element_overrides=())
+        if p.mode == "mp":
+            p = replace(p, nx=0, grid_extent=0.0, use_gpu="", sc_overrides=(), lattice_beam=None,
+                        beam_config={k: v for k, v in p.beam_config.items() if k in _REFERENCE})
+        return repr(p)
+
+    alike: dict = {}
+    for n, p in enumerate(points):
+        alike.setdefault(kind(p), []).append(n)
+    out = list(points)
+    for members in alike.values():
+        design = replace(points[members[0]], seed=42, element_overrides=())
+        done = common.use_surrogates([points[n] for n in members], design, folders,
+                                     f"batch: {Path(design.lattice_path).name}, {design.mode}", quiet)
+        for n, p in zip(members, done, strict=True):
+            out[n] = p
+    # (every point sets the registry it runs with, also in this process)
+    return [replace(p, in_pool=True) for p in out]
 
 
 def _load_jobs(path: Path) -> list:
@@ -104,14 +138,28 @@ def run(args) -> int:
 
     if not args.quiet:
         print(f"[batch] {len(points)} job(s), parallel={args.parallel}")
+    import contextlib
+    kept = contextlib.nullcontext()
+    if args.surrogates:
+        try:
+            points = _with_surrogates(points, args.surrogates, args.quiet)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"error: surrogates: {exc}", file=sys.stderr)
+            return 2
+        except Exception as exc:                            # noqa: BLE001 - its runs, as below
+            print(f"error: batch failed: {exc}", file=sys.stderr)
+            return 1
+        from linac_gen.surrogates import registry
+        kept = registry.kept()
     try:
         from linac_gen.parallel.scan_pool import (
             run_scan_points, run_scan_points_serial,
         )
-        if args.parallel > 1:
-            results = run_scan_points(points, max_workers=args.parallel)
-        else:
-            results = run_scan_points_serial(points)
+        with kept:
+            if args.parallel > 1:
+                results = run_scan_points(points, max_workers=args.parallel)
+            else:
+                results = run_scan_points_serial(points)
     except Exception as exc:                                # noqa: BLE001
         print(f"error: batch failed: {exc}", file=sys.stderr)
         return 1
@@ -121,13 +169,14 @@ def run(args) -> int:
     summary = out_dir / "batch_summary.csv"
     with summary.open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow(["name", "input", "mode", *_METRICS])
+        asked = any(p.surrogates for p in points)      # (a column only a batch with them has)
+        w.writerow(["name", "input", "mode", *_METRICS, *(["surrogate_calls"] if asked else [])])
         for name, inp, mode, res in zip(names, inputs, modes, results):
             row = [name, inp, mode]
             for m in _METRICS:
                 v = res.get(m)
                 row.append("" if v is None else f"{v:.8g}")
-            w.writerow(row)
+            w.writerow([*row, *([res.get("surrogate_calls", 0)] if asked else [])])
     if not args.quiet:
         print(f"[batch] wrote {summary}  ({len(results)} jobs)")
     return 0

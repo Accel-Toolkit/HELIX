@@ -70,6 +70,19 @@ def add_arguments(p) -> None:
 
 
 def run(args) -> int:
+    if not args.surrogates:
+        return _run(args)
+    from linac_gen.surrogates import registry
+    with registry.kept():                    # what this sweep registers is its own
+        registry.clear()
+        try:
+            return _run(args)
+        except RuntimeError as exc:          # a worker without a network the baseline had
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+
+
+def _run(args) -> int:
     from linac_gen.failures import (CompensationConfig, FailureKind,
                                     FailureStudy, compensate, enumerate_scenarios,
                                     failable_elements)
@@ -122,9 +135,13 @@ def run(args) -> int:
         from linac_gen.surrogates.transport import study_spec
         sbeam = copy.deepcopy(beam_cfg)
         common.apply_beam_overrides(sbeam, beam_overrides)
+        design = None                    # a multiparticle sweep: checked as its runs are made
+        if args.forward == "mp":
+            design = common.build_scan_point(args.input, beam_overrides=beam_overrides,
+                                             mode="mp", tracewin_ini=args.tracewin_ini, notes=[])
         check, spec, notes = study_spec(lattice, sbeam, common.lattice_file_of(args.input),
                                         args.surrogates, mode=args.forward,
-                                        env_solver=args.env_solver)
+                                        env_solver=args.env_solver, point=design)
         for note in notes:
             print(f"[failures] surrogates: {note}", file=sys.stderr)
         print(f"[failures] {check.note}")

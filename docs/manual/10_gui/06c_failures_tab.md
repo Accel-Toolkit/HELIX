@@ -100,8 +100,10 @@ background worker; **Stop** cancels.
 
 With surrogates ticked in the Surrogates tab, the study first runs its design
 lattice natively and with them, and uses them only if every exit rms size and
-emittance agrees within 0.5 %; in `mp` mode it runs native, and a
-compensation always does.  The status line says which, and why
+emittance agrees within 0.5 %.  In `mp` mode it uses the networks of
+[groups of superposed field maps](../13_surrogates/06_groups.md#in-studies)
+instead, within 1 % and with the default steps of this study.  A compensation
+always runs native.  The status line says which, and why
 ([A study and its surrogates](../13_surrogates/01_overview.md#a-study-and-its-surrogates)).
 
 ## Reading the results
@@ -142,7 +144,9 @@ With `--forward envelope`, `--surrogates DIR[,DIR...]|auto` sweeps with the
 surrogate weights of those folders where the design lattice with them agrees
 with the native run, in every worker (see
 [A study and its surrogates](../13_surrogates/01_overview.md#a-study-and-its-surrogates));
-the CSV then has a `surrogate_calls` column.
+the CSV then has a `surrogate_calls` column.  With `--forward mp` the option
+means the networks of
+[groups of superposed field maps](../13_surrogates/06_groups.md).
 
 ```{.python .skip}
 from linac_gen.failures import (FailureKind, enumerate_scenarios,

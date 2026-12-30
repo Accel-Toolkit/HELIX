@@ -15,18 +15,27 @@ against that hash, and builds them on its own parse of the lattice before the po
 overrides with the parent's metadata (an element whose structure is not the parent's, or
 weights that cannot be read or changed since, run native, with a warning): nothing is decided
 again in a worker, so a point runs alike serially and in parallel.
+
+A multiparticle study carries the networks of groups of superposed maps instead
+(``surrogates.groups``, ``NetworkEntry``): of the groups its design check covers, the folder,
+the hash of the metadata (which holds the weights') and what the check of a network from
+another version of HELIX found; and what its runs do with a particle outside their trained
+range.  A point whose network cannot be read, or is not the parent's any more, fails: its row
+would be of another kind than the others.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
+import json
 import pickle
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
-__all__ = ["SpecEntry", "SurrogateSpec", "install", "load_folders", "spec_of_registry",
-           "study_spec"]
+__all__ = ["NetworkEntry", "SpecEntry", "SurrogateSpec", "as_studied", "install", "load_folders",
+           "load_networks", "spec_of_networks", "spec_of_registry", "study_spec"]
 
 
 @dataclass(frozen=True)
@@ -47,13 +56,31 @@ class SpecEntry:
 
 
 @dataclass(frozen=True)
+class NetworkEntry:
+    """The network of one group of superposed maps, as a worker reads it again."""
+    element_name: str
+    folder: str                      # absolute
+    stamp: str                       # GroupNetwork.stamp of the one the parent uses
+    checked: str = "{}"              # GroupNetwork.checked of the parent, as JSON
+
+
+@dataclass(frozen=True)
 class SurrogateSpec:
-    """The weights of a study (``spec_of_registry``), hashable and picklable: a ``ScanPoint``
-    carries it to the pool's workers."""
+    """The weights of a study (``spec_of_registry``), or the networks of groups of superposed
+    maps of a multiparticle one (``spec_of_networks``; ``outside``: ``groups.outside_rule`` of
+    its runs), hashable and picklable: a ``ScanPoint`` carries it to the pool's workers."""
     entries: tuple = ()
+    networks: tuple = ()
+    outside: str | None = None
 
     def __bool__(self) -> bool:
-        return bool(self.entries)
+        return bool(self.entries or self.networks)
+
+    @property
+    def mode(self) -> str:
+        """The runs it is for: networks act in multiparticle runs, single maps' weights in
+        envelope runs."""
+        return "mp" if self.networks else "envelope"
 
 
 def _served() -> list:
@@ -94,9 +121,38 @@ def spec_of_registry() -> tuple[SurrogateSpec, list[str]]:
     return SurrogateSpec(tuple(entries)), notes
 
 
+def spec_of_networks(networks: dict, outside: str | None = None) -> tuple[SurrogateSpec, list[str]]:
+    """What the pool's workers need of ``networks``, ``{name of the group of superposed maps:
+    network}`` (``DesignCheck.groups``), and of the rule ``outside``; and a note for each one
+    they cannot read again (never saved: they push that group through its field maps)."""
+    entries, notes = [], []
+    for name, network in networks.items():
+        if not network.folder or not network.stamp:
+            notes.append(f"{name}: its network is not in a folder, so the pool's workers push "
+                         "the group through its field maps")
+            continue
+        entries.append(NetworkEntry(name, str(Path(network.folder).resolve()), network.stamp,
+                                    json.dumps(network.checked, sort_keys=True)))
+    return SurrogateSpec(networks=tuple(entries), outside=outside if entries else None), notes
+
+
 #: in a worker process: (folder, weights hash, metadata) -> (mlp, metadata), read once; (None,
-#: why) for weights that cannot be read or are not the parent's
+#: why) for weights that cannot be read or are not the parent's.  (folder, stamp) -> the
+#: network of a group of superposed maps, or why it cannot be used
 _LOADED: dict = {}
+
+
+def _read_network(entry: NetworkEntry):
+    """The entry's network, if it is still the parent's; else why not, in words."""
+    from linac_gen.surrogates.groups import load_network
+    try:
+        network = load_network(entry.folder)
+    except (OSError, ValueError, KeyError) as exc:
+        return f"its network in {entry.folder} could not be read ({exc})"
+    if network.stamp != entry.stamp:
+        return f"the network in {entry.folder} changed since the study loaded it"
+    network.checked = json.loads(entry.checked)
+    return network
 
 
 def _read(entry: SpecEntry):
@@ -130,7 +186,9 @@ def install(spec: SurrogateSpec, lattice) -> list:
     ``spec``, each built on its element of ``lattice`` (this point's parse) with the parent's
     metadata, and nothing else.  Returns the registered surrogates.  Weights that cannot be
     read, or changed since the parent loaded them, and an element whose structure is not the
-    one the parent built them on, are left out with a warning: that element runs native."""
+    one the parent built them on, are left out with a warning: that element runs native.  A
+    network of a group of superposed maps that cannot be read, or changed, is a RuntimeError
+    (whether one stands for its group as the point sets it is asked in the run)."""
     from linac_gen.surrogates import registry
     from linac_gen.surrogates.base import SurrogateFieldMap, structure_of
     registry.clear()
@@ -160,7 +218,28 @@ def install(spec: SurrogateSpec, lattice) -> list:
         surr.weights_dir = entry.weights_dir
         registry.register(surr, entry.lattice_hash, element_key=entry.element_key)
         out.append(surr)
+    for entry in spec.networks:
+        key = (entry.folder, entry.stamp)
+        network = _LOADED.get(key)
+        if network is None:
+            network = _LOADED[key] = _read_network(entry)
+        if isinstance(network, str):
+            raise RuntimeError(f"{entry.element_name}: {network}")
+        registry.register_group(network, entry.element_name)
+        out.append(network)
     return out
+
+
+def as_studied(spec: SurrogateSpec):
+    """The context of one point's run, in a worker (after ``install``) or in the study's own
+    process: with ``spec``'s networks of groups of superposed maps nothing else engages, and a
+    particle outside their range is treated as in the study's design check."""
+    from linac_gen.surrogates import registry
+    if not spec.networks:
+        return contextlib.nullcontext()
+    names = {entry.element_name for entry in spec.networks}
+    mine = {name: network for name, network in registry.networks_in_use().items() if name in names}
+    return registry.networks_only(mine, spec.outside)
 
 
 def _settle(beam_config) -> None:
@@ -193,16 +272,60 @@ def _settle(beam_config) -> None:
                     surr._run_accuracy_check(own, x)
 
 
+def _apply_overrides(lattice, point) -> None:
+    from linac_gen.cli.common import apply_element_override
+    for selector, value in (point.element_overrides if point is not None else ()):
+        apply_element_override(lattice, selector, value)
+
+
+def _mp_study_spec(lattice, beam_config, folders, point):
+    """``study_spec`` of a multiparticle study: the networks of its groups of superposed maps.
+    ``point``: the ``ScanPoint`` of the design run, whose steps, space charge and push are the
+    study's (None: the lattice's steps, the beam's default space charge)."""
+    import copy
+
+    from linac_gen.cli.common import make_sc_config
+    from linac_gen.surrogates.study_check import DesignCheck, check_design
+    push = contextlib.nullcontext()
+    if point is None:
+        sc = make_sc_config(beam_config, {}, {})
+    else:
+        from linac_gen.core import momentum
+        from linac_gen.parallel.scan_pool import worker_sc_config, worker_step_config
+        _apply_overrides(lattice, point)
+        lattice = copy.copy(lattice)                    # (the caller's keeps its steps)
+        lattice.step_config = worker_step_config(point)
+        sc = worker_sc_config(point) if beam_config.current > 0 else None
+        push = momentum.setting(bool(point.per_particle_momentum))
+    with push:
+        notes = load_networks(lattice, beam_config, folders)
+        check = check_design(lattice, beam_config, mode="mp", sc_config=sc)
+    if not check.note:
+        check = DesignCheck(use=False, note="surrogates not used: no network was registered")
+    spec = SurrogateSpec()
+    if check.use:
+        spec, more = spec_of_networks(check.groups, check.outside)
+        notes += more
+    return check, spec, notes
+
+
 def study_spec(lattice, beam_config, lattice_path, folders, *, mode: str = "envelope",
-               env_solver: str = "matrix"):
+               env_solver: str = "matrix", point=None):
     """For a study run through the scan pool (the CLI's ``--surrogates``): the weights of
     ``folders`` registered on ``lattice`` (``load_folders``), the study's design check
     (``study_check.check_design``), and ``(check, spec, notes)``: when the check uses them,
     the spec of the weights, every one-time check settled first (``_settle``); an empty spec
-    otherwise; and what was said of them."""
+    otherwise; and what was said of them.  A multiparticle study (``mode="mp"``): the networks
+    of groups of superposed maps in ``folders`` instead (``load_networks``), checked with the
+    steps, the space charge and the push of ``point``, the study's design run (a
+    ``ScanPoint``).  Its element overrides are applied to ``lattice``, after the weights are on
+    it, as a worker applies them."""
     from linac_gen.surrogates.study_check import DesignCheck, check_design
+    if mode == "mp":
+        return _mp_study_spec(lattice, beam_config, folders, point)
     notes = load_folders(lattice, lattice_path, folders,
                          species=getattr(beam_config, "species", None))
+    _apply_overrides(lattice, point)
     check = check_design(lattice, beam_config, mode=mode, env_solver=env_solver)
     if not check.note:
         check = DesignCheck(use=False, note="surrogates not used: no weights were registered")
@@ -258,7 +381,10 @@ def load_folders(lattice, lattice_path, folders, species: str | None = None) -> 
         else:
             sets = discover_cached_surrogates(root)
             if not sets:
-                notes.append(f"{root}: no weights in it")
+                from linac_gen.surrogates.group_training import kept_networks
+                notes.append(f"{root}: " + ("networks for groups of superposed maps, which act in "
+                                            "multiparticle runs only" if kept_networks(root)
+                                            else "no weights in it"))
             found_sets.update(sets)
     for key, (mlp, meta, folder) in found_sets.items():
         element = by_name.get(key)
@@ -268,4 +394,37 @@ def load_folders(lattice, lattice_path, folders, species: str | None = None) -> 
         surr = SurrogateFieldMap(element, mlp, meta)
         surr.weights_dir = str(Path(folder).resolve())
         registry.register(surr, lattice_hash, element_key=key)
+    return notes
+
+
+def load_networks(lattice, beam_config, folders) -> list[str]:
+    """Register the networks kept for the groups of superposed maps of ``lattice``, for its
+    multiparticle runs with the beam ``beam_config`` in the steps of ``lattice.step_config``:
+    of ``folders``, each one network's folder or a folder of them, and, for ``"auto"``, where
+    ``train-groups`` puts them (``group_training.networks_root``, in the working directory and
+    in the HELIX tree).  Each group takes one that stands for it, the one trained around its
+    own settings before the others, the newest of them (``group_training.find_network``).  Returns what it says about them: a folder with none in
+    it, and why a group stays with its field maps."""
+    from linac_gen.cli.common import build_ref
+    from linac_gen.surrogates import registry
+    from linac_gen.surrogates.group_training import find_network, kept_networks, places_of
+    notes, kept = [], []
+    places = places_of(lattice, build_ref(beam_config))
+    if not places:
+        return ["no group of superposed field maps in this lattice that a network can stand for"]
+    for folder in folders:
+        found = kept_networks(None if folder == "auto" else folder)
+        if not found:
+            notes.append(f"{folder}: " + (
+                "no networks are kept (python -m linac_gen.surrogates.cli train-groups)"
+                if folder == "auto" else "does not exist" if not Path(folder).exists() else
+                "no network for a group of superposed maps in it"))
+        kept += found
+    for place in places:
+        name = place.group.name
+        network, why = find_network(place, kept=kept)
+        if network is not None:
+            registry.register_group(network, name)
+        elif kept:
+            notes.append(f"{name}: through its field maps: {why or 'no network is kept for its maps'}")
     return notes

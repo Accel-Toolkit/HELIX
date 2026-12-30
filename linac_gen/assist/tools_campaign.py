@@ -327,13 +327,16 @@ def _tuning_plan(ctx, knobs_json, objective, success_below=None,
           and (success_above is None or m1 > float(success_above)))
     knob_report = [{"element": name, "param": p, "old": old, "new": new}
                    for _e, p, old, new, name in resolved]
+    # (what the networks of groups of superposed field maps did in the verification run)
+    said = (env1.get("data") or {}).get("surrogates")
+    with_them = {"surrogates": said} if said else {}
     if ok:
         return _ok({"kept": True, "objective": objective,
-                    "before": m0, "after": m1, "knobs": knob_report},
+                    "before": m0, "after": m1, "knobs": knob_report, **with_them},
                    _ctx_provenance(ctx))
     _rollback()
     return _ok({"kept": False, "objective": objective,
-                "before": m0, "after": m1, "knobs": knob_report,
+                "before": m0, "after": m1, "knobs": knob_report, **with_them,
                 "note": "window MISSED — every knob restored bit-exact; "
                         "session results still show the failed trial "
                         "(re-run to refresh)"},

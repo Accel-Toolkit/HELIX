@@ -82,6 +82,12 @@ Conventions:
   so round-trips, surrogates and every existing dispatch see the
   ordinary element.
 
+## Faster runs with a network
+
+For a group on a straight axis you can train a network that takes the place of
+the field maps in multiparticle runs with space charge:
+[Networks for groups of superposed field maps](../13_surrogates/06_groups.md).
+
 ## Interior diagnostics — `SHIFT_IN_FIELD_MAP`
 
 `SHIFT_IN_FIELD_MAP dz` in front of diagnostic elements places them

@@ -44,6 +44,11 @@ elements.
   trades speed vs accuracy; **Compare MP** runs baseline-vs-hybrid
   MP simulations and reports speedup + σ diffs.
 
+* **Groups of superposed field maps** — the lattice's `SUPERPOSE_MAP`
+  groups and their networks for multiparticle runs with space charge:
+  train them, tick **Use**, compare with the field maps (see
+  [Networks for groups of superposed field maps](../13_surrogates/06_groups.md#in-the-window)).
+
 !!! note "Registry is cleared on lattice swap"
     Loading a different lattice clears the trained-surrogates table
     **and** the runtime registry — surrogates trained for the old
@@ -63,6 +68,8 @@ Python flows.
   scope, accuracy, the M3 limitation.
 * [ML Surrogates → Training guide](../13_surrogates/05_training_guide.md)
   — sample sizing, multiprocessing, OOD, persistence.
+* [ML Surrogates → Groups of superposed field maps](../13_surrogates/06_groups.md)
+  — networks for multiparticle runs.
 
 ← [Matching tab](05_matching_tab.md) ·
 [Continue to Error Study tab →](06_errors_tab.md)

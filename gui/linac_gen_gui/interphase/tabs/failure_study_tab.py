@@ -81,14 +81,11 @@ class _FailureWorker(QThread):
             # write→reparse rename.
             study = FailureStudy(lattice=self._lattice, beam_config=self._beam,
                                  mode=self._mode)
-            # the registered surrogates answer in the study only if the design lattice with
-            # them agrees with the native run (multiparticle studies run native)
-            from linac_gen.surrogates.study_check import (
-                check_design,
-                runs_native,
-                study_surrogates,
-            )
-            surrogates = check_design(self._lattice, self._beam, mode=self._mode)
+            # the registered surrogates (in a multiparticle study the networks of groups of
+            # superposed maps) answer in the study only if the design lattice with them agrees
+            # with the native run
+            from linac_gen.surrogates.study_check import runs_native, study_surrogates
+            surrogates = study.check_surrogates(self.isInterruptionRequested)
             if self.isInterruptionRequested():
                 self.failed.emit("cancelled by user")
                 return

@@ -356,4 +356,4 @@ the directory.  Use `find_cached_surrogate(dir)` which returns
 * [Plan + roadmap](https://github.com/Abhishek-Pathak-90/HELIX/blob/master/docs/plans/surrogates.md).
 
 ← [Python API](04_python_api.md) ·
-[Continue to Appendix A →](../appendices/A_physics_references.md)
+[Continue to groups of superposed field maps →](06_groups.md)

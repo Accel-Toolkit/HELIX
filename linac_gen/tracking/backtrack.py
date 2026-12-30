@@ -934,6 +934,11 @@ class _Backtracker:
         ours = (record is not None and self._element_count.get(id(element)) == 1
                 and getattr(self.beam, "surrogate_pushes_lattice", None) == id(self.lattice))
         seen = record.get(id(element)) if ours else None
+        if seen is not None and seen[1].get("network"):
+            warnings.warn(
+                f"'{element.name}': its network pushed the beam in the forward run "
+                "(surrogates.groups); undone through its field maps, so the beam comes back as "
+                "near as the two agree.", BacktrackWarning, stacklevel=4)
         changed = None
         if seen is not None and seen[0] == getattr(element, "name", None):
             rec = seen[1]

@@ -516,7 +516,12 @@ class LatticeTab(QWidget):
             lp = self.state.lattice_path
             lat, _ = _parse_lattice_file(
                 lp, fallback_beam=self.state.beam_config)
-            self.state.set_lattice(lat, lp)
+            # (the same file read again: the Numerics tab keeps its steps, unless the file sets its own)
+            self.state.reloading = True
+            try:
+                self.state.set_lattice(lat, lp)
+            finally:
+                self.state.reloading = False
         except Exception as exc:
             QMessageBox.critical(self, "Reload failed", str(exc))
 

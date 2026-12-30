@@ -282,6 +282,26 @@ def _capture(fn, *args, **kwargs):
     return out, None, [str(w.message) for w in rec]
 
 
+def _through_maps(some_mp: bool, lattice=None):
+    """For a study the assistant runs, a function that gives the context of its runs, and
+    warnings for its answer: groups of superposed field maps go through their maps in this
+    process as in the study's workers, which know no networks (none was checked for the
+    study), whatever is put in use while it runs.  ``some_mp``: it makes multiparticle runs,
+    where the networks in use would act.  ``lattice``: the study's, if it is at hand: the
+    warning names the networks of its groups only."""
+    import sys
+
+    from linac_gen.tracking.tracker import through_field_maps
+    registry = sys.modules.get("linac_gen.surrogates.registry")     # (not loaded: none is in use)
+    used = sorted(registry.networks_in_use()) if registry is not None else []
+    if lattice is not None:
+        there = {getattr(e, "name", None) for e in lattice.elements}
+        used = [name for name in used if name in there]
+    said = (f"the networks in use for groups of superposed field maps ({', '.join(used)}) were "
+            "not used: every run went through the field maps")
+    return through_field_maps, [said] if used and some_mp else []
+
+
 # ---------------------------------------------------------------------------
 # READ tools
 # ---------------------------------------------------------------------------
@@ -1609,6 +1629,7 @@ def _parameter_scan(ctx, element: str, attribute: str, start: float,
         point_sc = _scan_point_sc(sc)
     values = _np.linspace(float(start), float(stop), n)
     rows, aborted = [], False
+    through_maps, map_warns = _through_maps(mode == "mp", ctx.lattice)
     for i, v in enumerate(values):
         if should_abort is not None and should_abort():
             aborted = True
@@ -1621,7 +1642,8 @@ def _parameter_scan(ctx, element: str, attribute: str, start: float,
                           mode=("envelope" if mode != "mp" else "mp"),
                           element_overrides=((selector, float(v)),))
         try:
-            m = _run_one_point_worker(point)
+            with through_maps():
+                m = _run_one_point_worker(point)
         except Exception as exc:                        # noqa: BLE001
             rows.append({"value": float(v),
                          "error": f"{type(exc).__name__}: {exc}"})
@@ -1642,7 +1664,7 @@ def _parameter_scan(ctx, element: str, attribute: str, start: float,
             "note": f"lattice re-read from {lattice_path} per point"}
     if sc_info is not None:
         data["space_charge"] = sc_info
-    return _ok(data, _ctx_provenance(ctx), sc_warns)
+    return _ok(data, _ctx_provenance(ctx), sc_warns + map_warns)
 
 
 # ---------------------------------------------------------------------------
@@ -1752,9 +1774,11 @@ def _run_mp(ctx, n_particles: int | None = None, seed: int = 42,
         return refusal
     ctx.set_results(out, "")
     from linac_gen.cli.common import result_summary
-    return _ok({"summary": result_summary(out), "seed": int(seed),
-                "space_charge": sc_info},
-               _ctx_provenance(ctx), sc_warns + warns)
+    data = {"summary": result_summary(out), "seed": int(seed), "space_charge": sc_info}
+    if getattr(out, "group_networks", ()):
+        from linac_gen.surrogates.groups import summary
+        data["surrogates"] = summary(out.group_networks)
+    return _ok(data, _ctx_provenance(ctx), sc_warns + warns)
 
 
 # ---------------------------------------------------------------------------

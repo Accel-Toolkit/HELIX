@@ -145,5 +145,5 @@ provenance.
 * **PyORBIT** — open-source.  Same H⁻ stripping fit.
 * **OPAL** — open-source.  Same Hockney+IGF PIC algorithm.
 
-← [Surrogates → Training guide](../13_surrogates/05_training_guide.md) ·
+← [Surrogates → Groups of superposed field maps](../13_surrogates/06_groups.md) ·
 [Continue to Appendix B →](B_keyword_cheatsheet.md)

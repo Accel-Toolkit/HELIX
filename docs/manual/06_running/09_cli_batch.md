@@ -17,6 +17,7 @@ python -m linac_gen batch <jobfile.json> [options]
 | `jobfile` | path | (required) | the JSON job file |
 | `--out` | `DIR` | `.` | directory for `batch_summary.csv` |
 | `--parallel` | int | `1` | worker processes; `>1` runs jobs in a process pool |
+| `--surrogates` | `DIR[,DIR...]` \| `auto` | off | use surrogates where the design lattice of a job (without the job's own `set`) with them agrees with the run through the field maps: in `envelope` mode the weights of [single field maps](../13_surrogates/01_overview.md), in `mp` mode the networks of [groups of superposed field maps](../13_surrogates/06_groups.md); where they are used, the CSV has the column `surrogate_calls`, the network answers of each row |
 | `-q`, `--quiet` | flag | off | suppress progress output |
 
 ## The job file

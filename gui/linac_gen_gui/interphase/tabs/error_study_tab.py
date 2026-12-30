@@ -263,8 +263,10 @@ class ErrorStudyTab(QWidget):
         self._forward.setToolTip(
             "The forward model of every seed, from the same error draws: multiparticle "
             "tracks a beam (space charge from the Numerics tab); envelope runs the rms "
-            "envelope (no particle losses), and uses the surrogates ticked in the "
-            "Surrogates tab when the design lattice with them agrees with the native run.")
+            "envelope (no particle losses).  Both use what is ticked in the Surrogates tab "
+            "when the design lattice with it agrees with the native run: envelope the "
+            "surrogates of single field maps, multiparticle the networks of groups of "
+            "superposed field maps.")
         rv.addWidget(QLabel("forward"))
         rv.addWidget(self._forward)
         self._run_btn = QPushButton("Run study")

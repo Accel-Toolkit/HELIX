@@ -11,6 +11,7 @@ the zero-coupling contract.
 """
 from __future__ import annotations
 
+import contextlib
 import warnings
 
 from linac_gen.core.simulation import Simulation
@@ -464,7 +465,12 @@ def run_train(lattice, beam_config, train_config, sc_config=None,
     else:
         runner = TrainRunner(lattice, beam_config, train_config,
                              sc_config=sc_config, **kwargs)
-    with run_scope() as threads_info:   # the HELIX thread setting, BLAS on one
+    # one model for every bunch: the networks in use now for groups of superposed maps
+    networks = contextlib.nullcontext()
+    if any(getattr(e, "children", None) for e in lattice.elements):
+        from linac_gen.surrogates import registry
+        networks = registry.held()
+    with networks, run_scope() as threads_info:   # the HELIX thread setting, BLAS on one
         results = runner.run()
     try:
         results.threads_info = threads_info

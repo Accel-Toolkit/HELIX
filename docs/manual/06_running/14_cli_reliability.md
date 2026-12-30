@@ -33,7 +33,9 @@ the deck's TraceWin options file for a bare deck; a project refuses it), and
 `--surrogates DIR[,DIR...]|auto`: surrogate weights for the campaign's envelope
 runs, where the design lattice with them agrees with the native run (see
 [A study and its surrogates](../13_surrogates/01_overview.md#a-study-and-its-surrogates));
-its multiparticle runs, orbit corrections and compensations run native.  The
+in its multiparticle runs, the networks of
+[groups of superposed field maps](../13_surrogates/06_groups.md#in-studies);
+orbit corrections and compensations run native.  The
 campaign records the choice in `surrogates.json` (and `summary.json`); a resume
 with another choice stops with exit code 2, and `--force` starts over.
 

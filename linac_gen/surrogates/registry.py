@@ -16,6 +16,13 @@ presence checks only.  If an engaged surrogate is admissible (input in
 training scope) it is used; otherwise the wrapped element tracks
 normally.
 
+The networks of groups of superposed maps (``surrogates.groups``) have a table of
+their own (:func:`register_group`), also by element name: such a network is asked in
+multiparticle runs only, needs no further switch, and is checked against the group in
+hand at every pass (``groups.GroupWalk``).  A run keeps the networks it starts with
+(:func:`held`), a study those its design check saw (:func:`networks_only`), whatever is
+registered or removed meanwhile.
+
 Module-level singleton.  Use :func:`clear` in tests.
 """
 from __future__ import annotations
@@ -120,12 +127,70 @@ def unregister(lattice_hash: str, element_key: str) -> None:
     _MISMATCH_WARNED.discard(element_key)
 
 
-def clear() -> None:
-    """Clear all registered surrogates (use in tests)."""
+#: the networks of groups of superposed maps in use, by the name of their element
+_GROUPS: dict = {}
+
+
+def register_group(network, element_name: str | None = None) -> None:
+    """Use ``network`` (``groups.GroupNetwork``) for the group of superposed maps named
+    ``element_name`` (default: the name it was trained under) in the multiparticle runs that
+    start from now on."""
+    _GROUPS[str(element_name or network.name)] = network
+
+
+def unregister_group(element_name: str) -> None:
+    _GROUPS.pop(element_name, None)
+
+
+def _in_use() -> dict:
+    """The networks this thread's runs take: those it holds (:func:`groups_only`), else the
+    table of :func:`register_group`."""
+    mine = getattr(_LOCAL, "groups", None)
+    return _GROUPS if mine is None else mine
+
+
+def group_for(element):
+    """The network in use for a group of superposed maps, or None; None inside
+    :func:`suspended`, and for the groups :func:`groups_only` leaves out.  Whether it
+    stands for the group in this run is checked where it is asked (``groups.GroupWalk``)."""
+    table = _in_use()
+    return table.get(getattr(element, "name", None)) if table else None
+
+
+def networks_in_use() -> dict:
+    """``{element name: network}`` of what :func:`group_for` gives in this thread."""
+    return dict(_in_use())
+
+
+def list_groups() -> dict:
+    """A copy of the table of :func:`register_group`: element name -> network."""
+    return dict(_GROUPS)
+
+
+def clear(groups: bool = True) -> None:
+    """Clear all registered surrogates (use in tests), the networks of groups of superposed
+    maps too unless ``groups`` is false."""
     _REGISTRY.clear()
     _BY_NAME.clear()
+    if groups:
+        _GROUPS.clear()
     _MISMATCH_WARNED.clear()
     _GENERATION[0] += 1
+
+
+@contextlib.contextmanager
+def kept():
+    """What is registered before it is registered again after it, whatever is registered or
+    cleared inside: for a run that registers its own (the command line)."""
+    tables = (_REGISTRY, _BY_NAME, _GROUPS)
+    before = [dict(t) for t in tables]
+    try:
+        yield
+    finally:
+        for table, was in zip(tables, before, strict=True):
+            table.clear()
+            table.update(was)
+        _GENERATION[0] += 1
 
 
 # ---------------------------------------------------------------------------
@@ -157,14 +222,69 @@ _LOCAL = threading.local()
 @contextlib.contextmanager
 def suspended():
     """Inside it, in this thread, no registered surrogate engages: :func:`get_for_element`
-    gives None and pins nothing, so the native elements track and the registrations stay as
-    they were.  For a study that runs native (``study_check.study_surrogates``)."""
+    gives None and pins nothing, :func:`group_for` gives None, so the native elements track
+    and the registrations stay as they were.  For a study that runs native
+    (``study_check.study_surrogates``)."""
+    with groups_only(()), _weights_off():
+        yield
+
+
+@contextlib.contextmanager
+def _weights_off():
     before = getattr(_LOCAL, "suspended", False)
     _LOCAL.suspended = True
     try:
         yield
     finally:
         _LOCAL.suspended = before
+
+
+@contextlib.contextmanager
+def groups_only(groups, outside: str | None = None):
+    """Inside it, in this thread, only the groups of superposed maps in ``groups`` use their
+    networks (of those an outer one leaves); the weights of single maps are as before.
+
+    The networks are held: what is registered, replaced or removed meanwhile, by this thread
+    or another, changes nothing inside.  ``groups``: their names, for the networks in use now,
+    or ``{name: network}``.  ``outside``: what their runs do with a particle outside the
+    trained range (``groups.outside_rule``; None: what is set now), held as well."""
+    before = getattr(_LOCAL, "groups", None)
+    if isinstance(groups, dict):
+        mine = {n: q for n, q in groups.items() if before is None or n in before}
+    else:
+        table = dict(_GROUPS) if before is None else before
+        mine = {n: table[n] for n in groups if n in table}
+    rule = contextlib.nullcontext()
+    if mine:
+        from linac_gen.surrogates.groups import outside_held
+        rule = outside_held(outside)
+    with rule:
+        _LOCAL.groups = mine
+        try:
+            yield
+        finally:
+            _LOCAL.groups = before
+
+
+@contextlib.contextmanager
+def networks_only(groups, outside: str | None = None):
+    """Inside it, in this thread, the groups of superposed maps in ``groups`` use their
+    networks (:func:`groups_only`) and nothing else engages: a multiparticle study, which its
+    design check covers for these groups (``study_check.check_design``)."""
+    with groups_only(groups, outside), _weights_off():
+        yield
+
+
+@contextlib.contextmanager
+def held():
+    """One run (``Tracker.run``): the networks in use as it starts, or none, are its own to its
+    end, with the rule for particles outside their range (:func:`groups_only`).  Inside a
+    study's, those stay."""
+    if getattr(_LOCAL, "groups", None) is not None:
+        yield
+        return
+    with groups_only(dict(_GROUPS)):
+        yield
 
 
 def is_suspended() -> bool:

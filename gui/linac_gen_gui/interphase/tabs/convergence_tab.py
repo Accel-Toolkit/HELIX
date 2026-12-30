@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import time
+import weakref
 from dataclasses import replace
 import numpy as np
 import pyqtgraph as pg
@@ -257,6 +258,13 @@ class _ScanWorker(QThread):
         return self._stop_event.is_set() or self.isInterruptionRequested()
 
     def run(self) -> None:
+        # Every point goes through the field maps, here as in the pool's workers: a network
+        # for a group of superposed maps stands for one set of steps and kicks.
+        from linac_gen.tracking.tracker import through_field_maps
+        with through_field_maps():
+            self._scan()
+
+    def _scan(self) -> None:
         try:
             # Parallel path: use the process pool when the user opted in
             # AND we have a lattice path (worker processes need to re-parse).
@@ -1000,6 +1008,7 @@ class ConvergenceTab(QWidget):
 
         # Pick up lattice's current step_config when one loads, so the
         # settings panel starts out consistent with the .dat file.
+        self._steps_of = None                    # weakref: the lattice they were taken from
         state.lattice_changed.connect(self._sync_step_from_lattice)
         # the push is read by every magnet as it is passed: no switching it in the middle of a run
         state.running_changed.connect(self._lock_momentum_while_running)
@@ -1678,6 +1687,21 @@ class ConvergenceTab(QWidget):
         sc = getattr(lattice, "step_config", None)
         if sc is None:
             return
+        if self._steps_of is not None and self._steps_of() is lattice:
+            # the signal of an edit: the steps shown here -- the project's, or typed since --
+            # stay (they reach the lattice with the next run)
+            self._write_rfq_to_lattice()
+            return
+        self._steps_of = weakref.ref(lattice)
+        if getattr(self.state, "reloading", False):
+            from linac_gen.core.step_config import StepConfig
+            default = StepConfig()
+            if (sc.integration_steps_per_metre, sc.sc_steps_per_metre) == (
+                    default.integration_steps_per_metre, default.sc_steps_per_metre):
+                # Reload: the same file read again, and it sets no steps of its own (no
+                # PARTRAN_STEP card): the steps shown here stay
+                self._write_rfq_to_lattice()
+                return
         s1 = float(sc.integration_steps_per_metre)
         s2 = float(sc.sc_steps_per_metre)
         # Block manual-edit signal so the spinbox updates don't kick

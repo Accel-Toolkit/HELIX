@@ -728,14 +728,44 @@ def _folder_list(text: str) -> list:
     return [p.strip() for p in str(text).split(",") if p.strip()]
 
 
-def add_surrogates_argument(p) -> None:
-    """``--surrogates DIR[,DIR...]|auto`` of a study run through the scan pool (one value, so
-    it cannot take the input path for a folder)."""
+def add_surrogates_argument(p, *, study: bool = True) -> None:
+    """``--surrogates DIR[,DIR...]|auto`` of a single run, or of a study run through the scan
+    pool (``study``), whose design lattice is checked first (one value, so it cannot take the
+    input path for a folder)."""
     p.add_argument(
         "--surrogates", type=_folder_list, default=None, metavar="DIR[,DIR...]|auto",
-        help="use surrogate weights in the envelope runs, where the design lattice with them "
-             "agrees with the native run: each DIR a set's folder or a folder of sets named by "
-             "element, 'auto' the lattice's own weights folder; comma-separated")
+        help="use surrogates" + (", where the design lattice with them agrees with the native "
+                                 "run" if study else "")
+             + ": in envelope runs the weights of single field maps (each DIR a set's folder or "
+               "a folder of sets named by element, 'auto' the lattice's own weights folder), in "
+               "multiparticle runs the networks of groups of superposed field maps (each DIR a "
+               "network's folder or a folder of them, 'auto' where train-groups puts them); "
+               "comma-separated")
+
+
+def use_surrogates(points, design, folders, tag: str, quiet: bool = False) -> list:
+    """The scan points ``points`` of a study with the surrogates of ``folders``, if they agree
+    with the native run on its design run, the point ``design`` (``transport.study_spec``);
+    prints what was decided, as ``[tag]`` (``quiet``: only why they are not used).  Each point
+    registers them by itself, in a pool's worker and in this process alike
+    (``ScanPoint.in_pool``): run them inside ``registry.kept()``."""
+    import sys
+    from dataclasses import replace
+
+    from linac_gen.core.config import BeamConfig
+    from linac_gen.parallel.scan_pool import worker_lattice
+    from linac_gen.surrogates import registry
+    from linac_gen.surrogates.transport import study_spec
+    with registry.kept():
+        registry.clear()
+        check, spec, notes = study_spec(
+            worker_lattice(design), BeamConfig(**design.beam_config), design.lattice_path,
+            folders, mode=design.mode, env_solver=design.env_solver, point=design)
+    for note in notes:
+        print(f"[{tag}] surrogates: {note}", file=sys.stderr)
+    if not (quiet and spec):
+        print(f"[{tag}] {check.note}", file=sys.stderr if quiet else sys.stdout)
+    return [replace(p, surrogates=spec, in_pool=True) for p in points] if spec else list(points)
 
 
 def build_scan_point(input_path, *, beam_overrides=None, element_overrides=(),

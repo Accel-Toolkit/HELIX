@@ -88,9 +88,31 @@ def test_sync_step_from_lattice_sets_the_checkbox(tab):
                                  drift_single_push=False)
     tab._sync_step_from_lattice(lat)
     assert tab._drift_single_push.isChecked() is False
-    lat.step_config = StepConfig()
-    tab._sync_step_from_lattice(lat)
+    other = Lattice()
+    other.step_config = StepConfig()
+    tab._sync_step_from_lattice(other)
     assert tab._drift_single_push.isChecked() is True
+
+
+def test_an_edit_of_the_lattice_leaves_the_steps(tab):
+    """Every edit of the lattice sends its signal again with the same object: the steps shown -- a project's, or typed --
+    stay, and a run and a saved project have them; another lattice brings its own."""
+    from linac_gen.core.lattice import Lattice
+    from linac_gen.core.step_config import StepConfig
+    lat = Lattice()                                                          # (its own steps: the default, 100 and 50)
+    tab.state.set_lattice(lat, path=None)
+    assert (tab._fixed_step1.value(), tab._fixed_step2.value()) == (100.0, 50.0)
+    tab._fixed_step1.setValue(80.0)
+    tab._fixed_step2.setValue(40.0)
+    for _edit in range(2):
+        tab.state.lattice_changed.emit(lat)
+        now = tab.current_step_config()
+        assert (now.integration_steps_per_metre, now.sc_steps_per_metre) == (80.0, 40.0)
+    other = Lattice()
+    other.step_config = StepConfig(integration_steps_per_metre=30.0, sc_steps_per_metre=15.0)
+    tab.state.set_lattice(other, path=None)
+    assert (tab._fixed_step1.value(), tab._fixed_step2.value()) == (30.0, 15.0)
+    assert tab._step_preset.currentText() == "Matching (30/15)"
 
 
 # ---------------------------------------------------------------------------
@@ -189,3 +211,57 @@ def test_choosing_an_adaptive_method_after_torch_keeps_the_adaptive_grid(tab):
 def test_extent_keeps_three_decimals(tab):
     tab._fixed_ext.setValue(6.125)
     assert tab.current_sc_config(5.0).grid_extent == 6.125
+
+
+def test_a_reload_keeps_the_steps_unless_the_file_sets_its_own(tab):
+    """Reload reads the lattice file again: a new lattice, with the default steps unless a PARTRAN_STEP card sets them.
+    The project's steps, or those typed, are not the file's to take away."""
+    from dataclasses import replace
+
+    from linac_gen.core.lattice import Lattice
+
+    def steps():
+        q = tab.current_step_config()
+        return q.integration_steps_per_metre, q.sc_steps_per_metre
+
+    def reload(lattice):
+        tab.state.reloading = True
+        try:
+            tab.state.set_lattice(lattice, path=None)
+        finally:
+            tab.state.reloading = False
+
+    tab.state.set_lattice(Lattice(), path=None)
+    tab._fixed_step1.setValue(80.0)
+    tab._fixed_step2.setValue(40.0)
+    reload(Lattice())
+    assert steps() == (80.0, 40.0)
+    with_card = Lattice()
+    with_card.step_config = replace(with_card.step_config, integration_steps_per_metre=30.0, sc_steps_per_metre=15.0)
+    reload(with_card)
+    assert steps() == (30.0, 15.0)
+    tab.state.set_lattice(Lattice(), path=None)                           # another lattice, loaded: its steps, as before
+    assert steps() == (100.0, 50.0)
+
+
+def test_reload_in_the_window_keeps_the_steps(win, tmp_path):
+    """The Lattice tab's Reload, in the real window."""
+    deck = tmp_path / "cell.dat"
+    deck.write_text("FREQ 162.5\nDRIFT 100 15 0\nQUAD 80 12 15 0\nDRIFT 100 15 0\nEND\n")
+    win.open_lattice(str(deck))
+    win.pump(0.2)
+    tab = win.convergence_tab
+
+    def steps():
+        q = tab.current_step_config()
+        return q.integration_steps_per_metre, q.sc_steps_per_metre
+
+    tab._fixed_step1.setValue(80.0)
+    tab._fixed_step2.setValue(40.0)
+    win.lattice_tab._reload()
+    win.pump(0.2)
+    assert steps() == (80.0, 40.0) and win.state.reloading is False
+    deck.write_text("PARTRAN_STEP 30 15\n" + deck.read_text())            # now the file sets its own
+    win.lattice_tab._reload()
+    win.pump(0.2)
+    assert steps() == (30.0, 15.0)

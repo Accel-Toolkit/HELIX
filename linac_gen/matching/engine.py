@@ -1755,9 +1755,15 @@ def _surrogates_decided_once(run, name: str = "match"):
     others, so the run would mix their map with the native element; such an element runs
     native for the whole run (``registry.native_for``), and a warning says so.  After the run,
     a warning names the weights that still answered some evaluations and refused others as
-    outside their range (an input the running phase moves too)."""
+    outside their range (an input the running phase moves too).  The networks of groups of
+    superposed field maps take no part: a match goes through the field maps."""
     @functools.wraps(run)
     def wrapped(lattice, beam_cfg, *args, **kwargs):
+        from linac_gen.surrogates import registry
+        with registry.groups_only(()):            # (also what comes in use while it runs)
+            return decided(lattice, beam_cfg, *args, **kwargs)
+
+    def decided(lattice, beam_cfg, *args, **kwargs):
         from linac_gen.matching.variables import quiet_collection
         from linac_gen.surrogates import registry
         try:

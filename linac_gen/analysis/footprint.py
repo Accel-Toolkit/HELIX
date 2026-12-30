@@ -38,6 +38,7 @@ import math
 import numpy as np
 
 from linac_gen.analysis.period_detect import PeriodicStructure
+from linac_gen.tracking.tracker import through_field_maps
 
 __all__ = ["tune_footprint", "FrozenGaussianKicker"]
 
@@ -282,6 +283,7 @@ def _fft_tune(u: np.ndarray) -> float:
     return float(min(q, 1.0 - q))
 
 
+@through_field_maps()
 def tune_footprint(lattice, ref, period: PeriodicStructure,
                    base_initial: dict, current: float, *,
                    n_turns: int = 256, n_particles: int = 200,

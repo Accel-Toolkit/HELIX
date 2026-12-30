@@ -27,7 +27,7 @@ product** of the value sets.
 |---|---|---|
 | a beam field | `current`, `energy`, `emit_nx` | a `BeamConfig` scalar |
 | a grid / step parameter | `nx`, `grid_extent`, `step1`, `step2`, `drift_single_push` (0 or 1), `rfq_td_steps` | a PIC / integration setting (`rfq_td_steps`: time steps per RF period of the time-domain RFQ solver) |
-| an element parameter | `QF.gradient`, `@12.angle` | one element's parameter |
+| an element parameter | `QF.gradient`, `@12.angle`, `@3.1.kb` | one element's parameter (`@3.1.kb`: `kb` of the first map of the superposed group that is element 3) |
 
 ## Options
 
@@ -40,6 +40,7 @@ product** of the value sets.
 | `--parallel` | int | `1` | worker processes; `>1` runs the points in a process pool |
 | `--seed` | int | `42` | RNG seed |
 | `--env-solver` | `matrix` \| `sacherer` | `matrix` | envelope solver kind |
+| `--surrogates` | `DIR[,DIR...]` \| `auto` | off | use surrogates where the design lattice (the scan's fixed settings) with them agrees with the run through the field maps: in `envelope` mode the weights of [single field maps](../13_surrogates/01_overview.md), in `mp` mode the networks of [groups of superposed field maps](../13_surrogates/06_groups.md); where they are used, the CSV has the column `surrogate_calls`, the network answers of each row |
 
 ### Fixed overrides
 

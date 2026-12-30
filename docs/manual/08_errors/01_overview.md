@@ -140,11 +140,12 @@ The full input beam state can be perturbed per-seed via
 * `mode` — the forward model, "mp" or "envelope" (an envelope study's
   recorders are `EnvelopeResults`, which lose no particle).
 * `surrogates` — what the study did with the registered surrogates (its
-  design check: `use`, `note`).  For an envelope study that used them:
+  design check: `use`, `note`).  For a study that used them:
   `surrogate_calls` and `native_traversals` (per seed, the network's
-  answers and the traversals left to the native element, by reason),
+  answers and the traversals left to the native element, by reason) and
   `outside_range` (per seed, the part of the traversals the network would
-  answer that fell outside its trained range), `native_check` (the largest
+  answer that fell outside its trained range).  For an envelope study
+  further `native_check` (the largest
   exit difference of its first three seeds run again natively), and
   `exit_raw` / `exit_corrected` (each seed's exit values as run, and with
   the network's design offset taken out; see

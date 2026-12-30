@@ -408,6 +408,21 @@ class HybridReplayRunner:
         self._last_pic = pic
 
     # ---------------------------------------------------------- parallel
+    def _networks(self):
+        """The networks in use for the lattice's groups of superposed maps, for the workers: a
+        replay there is the one this process would make (``surrogates.transport``)."""
+        names = {e.name for e in self.lattice.elements if getattr(e, "children", None)}
+        if not names:
+            return None
+        from linac_gen.surrogates import registry
+        from linac_gen.surrogates.groups import outside_rule
+        from linac_gen.surrogates.transport import spec_of_networks
+        mine = {n: q for n, q in registry.networks_in_use().items() if n in names}
+        spec, notes = spec_of_networks(mine, outside_rule()) if mine else (None, [])
+        for note in notes:
+            warnings.warn(note, stacklevel=3)
+        return spec or None
+
     def _replay_parallel(self, slots, results: TrainResults) -> None:
         """One scan_pool ScanPoint per selected bunch; workers re-parse
         ``lattice_path``, apply the override pairs, run full MP and
@@ -442,6 +457,7 @@ class HybridReplayRunner:
             nx, grid_extent, use_gpu = d.nx, d.grid_extent, "cpu"
             sc_overrides = ()
         beam_dict = asdict(self.beam_config)
+        networks = self._networks()
         tmpdir = tempfile.mkdtemp(prefix="helix_hybrid_replay_")
         try:
             points = [
@@ -461,6 +477,7 @@ class HybridReplayRunner:
                     seed=int(self.train.seed), use_gpu=use_gpu,
                     element_overrides=tuple(results.replay_overrides[s]),
                     sc_overrides=sc_overrides,
+                    surrogates=networks,
                     out_path=str(Path(tmpdir) / f"replay_{s:06d}.h5"),
                 )
                 for s in slots

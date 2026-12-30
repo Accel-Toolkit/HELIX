@@ -212,7 +212,7 @@ class _Pybind11WithOpenMP(build_ext):
                 # MSVC links the OpenMP runtime automatically when the switch
                 # is set; no extra linker args needed.
                 if ext.name.endswith(("_fieldmap_kernels", "_tsc_kernels",
-                                       "_rfq_td_kernels")):
+                                       "_rfq_td_kernels", "_slice_map_kernels")):
                     # The field-map kernel's bit-identity contract with scipy
                     # RGI (tests/elements/test_fieldmap_kernels.py) forbids FMA
                     # contraction.  VS2022's /fp:precise emits no contractions
@@ -226,7 +226,7 @@ class _Pybind11WithOpenMP(build_ext):
         elif ctype in ("mingw32", "cygwin"):
             for ext in self.extensions:
                 if ext.name.endswith(("_fieldmap_kernels", "_tsc_kernels",
-                                       "_rfq_td_kernels")):
+                                       "_rfq_td_kernels", "_slice_map_kernels")):
                     # GCC defaults to -ffp-contract=fast in C++ — the
                     # same contraction ban as every other toolchain.
                     ext.extra_compile_args = list(
@@ -288,6 +288,19 @@ ext_modules = [
     Pybind11Extension(
         "linac_gen._rfq_td_kernels",
         ["linac_gen/csrc/rfq_td_kernels.cpp"],
+        depends=_DEPENDS,
+        extra_compile_args=_fieldmap_compile,
+        extra_link_args=_link,
+        include_dirs=_includes,
+        cxx_std=14,
+        optional=not _require_cpp,
+    ),
+    # Networks of groups of superposed field maps: the particles of a slice,
+    # bit-identical to the numpy loop (linac_gen/surrogates/groups.py), so no
+    # FP contraction either.
+    Pybind11Extension(
+        "linac_gen._slice_map_kernels",
+        ["linac_gen/csrc/slice_map_kernels.cpp"],
         depends=_DEPENDS,
         extra_compile_args=_fieldmap_compile,
         extra_link_args=_link,

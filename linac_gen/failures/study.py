@@ -179,11 +179,7 @@ class FailureStudy:
             apply_element_override(work, sel, val)
         if self.mode == "mp":
             sc = make_sc_config(self.beam_config, {}, {})
-            # the lattice's RFQ solver choice is kept (the GUI sets it)
-            from dataclasses import replace
-            from linac_gen.core.step_config import rfq_fields
-            step = replace(make_step_config({}, {}),
-                           **rfq_fields(getattr(work, "step_config", None)))
+            step = self._mp_step_config(work)
             # run_mp_sim returns (recorder, beam) — take the recorder.
             res, _beam = run_mp_sim(work, copy.deepcopy(self.beam_config),
                                     sc, step, seed=self.seed)
@@ -191,6 +187,27 @@ class FailureStudy:
             res = run_envelope_sim(work, copy.deepcopy(self.beam_config),
                                    self.env_solver)
         return recorder_metrics(res)
+
+    @staticmethod
+    def _mp_step_config(lattice):
+        """The step setting of this study's multiparticle runs: the default densities, with the lattice's RFQ
+        solver choice kept (the GUI sets it)."""
+        from dataclasses import replace
+        from linac_gen.core.step_config import rfq_fields
+        return replace(make_step_config({}, {}), **rfq_fields(getattr(lattice, "step_config", None)))
+
+    def check_surrogates(self, should_stop=None):
+        """In-memory mode: whether this study's runs use the registered surrogates
+        (``surrogates.study_check.check_design``), checked with the steps and the space charge
+        its own runs have."""
+        from linac_gen.surrogates.study_check import check_design
+        if self.mode != "mp":
+            return check_design(self.lattice, self.beam_config, mode=self.mode,
+                                env_solver=self.env_solver, should_stop=should_stop)
+        design = copy.copy(self.lattice)
+        design.step_config = self._mp_step_config(self.lattice)
+        return check_design(design, self.beam_config, mode="mp", should_stop=should_stop,
+                            sc_config=make_sc_config(self.beam_config, {}, {}))
 
     def _impact(self, scenario, baseline, row) -> ScenarioImpact:
         score, terms, lost = criticality_score(
@@ -228,7 +245,17 @@ class FailureStudy:
         else:
             # Path mode: baseline first, then the scenario sweep through the
             # parallel scan pool (criticality computed live in the callback).
-            base_runner = (run_scan_points_serial if serial
+            # (a study without networks of its own goes through the field maps, in this process as in a pool's workers)
+            from linac_gen.tracking.tracker import through_field_maps
+            own = bool(getattr(self.surrogates, "networks", ()))
+
+            def in_this_process(pts, cb=None):
+                if own:
+                    return run_scan_points_serial(pts, cb)
+                with through_field_maps():
+                    return run_scan_points_serial(pts, cb)
+
+            base_runner = (in_this_process if serial
                            else lambda pts, cb=None: run_scan_points(pts, cb, max_workers))
             baseline = base_runner([self._point(())])[0]
             pts = [self._point(s.element_overrides(name_to_class)) for s in scenarios]
@@ -241,7 +268,7 @@ class FailureStudy:
                     on_scenario_done(i, im)
 
             if serial:
-                run_scan_points_serial(pts, _cb)
+                in_this_process(pts, _cb)
             else:
                 run_scan_points(pts, _cb, max_workers)
             impacts = [im for im in slots if im is not None]

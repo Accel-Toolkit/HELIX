@@ -1,4 +1,4 @@
-# C++ kernels (`_pic_kernels`, `_fieldmap_kernels`, `_tsc_kernels`)
+# C++ kernels (`_pic_kernels`, `_fieldmap_kernels`, `_tsc_kernels`, `_slice_map_kernels`)
 
 Compiled artifacts (`linac_gen/_*.so`) are NOT tracked in git — build them
 locally. Python falls back to the pure-Python paths automatically when a
@@ -227,7 +227,20 @@ values the old kernel wrote (`tests/pic/fixtures/cic_deposit_golden.npz`).
 The module reports this as `_deposit_order = "particle"`; a binary built
 before 2026-10-11 lacks the attribute.
 
-## Thread count (all three modules)
+## Networks of groups of superposed field maps (`_slice_map_kernels`)
+
+Same direct compile as `_tsc_kernels`, with `slice_map_kernels.cpp` and
+`_slice_map_kernels`.  `slice_push` moves the particles of a beam through one
+slice of a group with the numbers its network gives
+(`linac_gen.surrogates.groups`): the same expressions in the same order as
+`groups._push_numpy`, the cosines and sines of the particles' phases computed by
+numpy and passed in, only square roots and divisions here, no FP contraction,
+each particle on its own (any thread count gives the same bits; about
+sqrt(n / 400) threads).  Particles outside the trained range are left as they
+are and marked, for the field maps.  `tests/surrogates/test_groups_kernel.py`
+pins it with raw-bit comparisons.  Kill switch: `LINAC_GEN_SLICE_KERNEL=0`.
+
+## Thread count (all modules)
 
 `helix_threads.h` gives every module `set_num_threads(n)` and
 `get_num_threads()`, and every parallel region names its team with

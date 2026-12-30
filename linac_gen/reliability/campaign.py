@@ -246,7 +246,7 @@ class ReliabilityCampaign:
         self.plan_dir = self.dir / "plan"
         self.figures_dir = self.dir / "figures"
         self._input_path = self._resolve_input()
-        # the weights an envelope run's pool worker registers (surrogates.transport.
+        # what a pool worker registers for the campaign's forward runs (surrogates.transport.
         # SurrogateSpec, set by the reliability CLI's --surrogates after its design check);
         # None: every run native in the workers
         self.surrogates = None
@@ -726,6 +726,25 @@ class ReliabilityCampaign:
             _log.warning("extras failed for %s: %s", item["id"], exc)
             return {"_error": f"{type(exc).__name__}: {exc}"}
 
+    def _forward_done(self, redone=()) -> bool:
+        """Whether a forward run of the campaign (a run in the mode of ``spec.forward``) is finished, in a leg that is not
+        one of ``redone``."""
+        mp = (self.spec.forward or {}).get("mode") == "mp"
+        return any(it.get("kind") == "point" and self._is_multiparticle(it) == mp and self._is_complete(it)
+                   for leg, items in self.plan().items() if leg not in redone for it in items)
+
+    def _made_another_way(self, redone=()) -> str:
+        """Why a run must not go on: finished forward runs were made with other surrogates than this one has
+        (``surrogates``), or without any, as the campaign's ``surrogates.json`` records; "": all is one way."""
+        from linac_gen.reliability.jobs import surrogate_model, surrogate_words, surrogates_record
+        before, spec = surrogates_record(self.dir), self.surrogates
+        mine = tuple(sorted([(e.element_key, e.weights_sha256) for e in getattr(spec, "entries", ())]
+                            + [(e.element_name, e.stamp) for e in getattr(spec, "networks", ())]))
+        if surrogate_model(before) == mine or not self._forward_done(redone):
+            return ""
+        return (f"this campaign's runs were made {surrogate_words(before)}: go on with the command 'reliability run "
+                f"{self.dir}' and the same --surrogates, or start it over (--force)")
+
     def _run_points(self, items: list, *, max_workers, serial, progress_cb, should_stop,
                     leg: str, phase: str, counters: dict) -> bool:
         """False when stopped."""
@@ -774,7 +793,12 @@ class ReliabilityCampaign:
             return s
 
         if serial or (max_workers or 1) <= 1:
-            run_scan_points_serial(points, on_done=_on_done, should_stop=_stop)
+            # a campaign without networks of its own (``surrogates``, from the command's design check) goes through the
+            # field maps, here as in the pool's workers, which know none
+            from linac_gen.tracking.tracker import through_field_maps
+            own = bool(getattr(self.surrogates, "networks", ()))
+            with contextlib.nullcontext() if own else through_field_maps():
+                run_scan_points_serial(points, on_done=_on_done, should_stop=_stop)
         else:
             run_scan_points(points, on_done=_on_done, max_workers=max_workers, should_stop=_stop)
         return not stopped["v"]
@@ -1091,6 +1115,9 @@ class ReliabilityCampaign:
         Returns the summary path, or ``None`` when stopped."""
         self._check_phase_rules()
         legs = tuple(legs) if legs else LEGS
+        other = self._made_another_way(legs if force else ())
+        if other:
+            raise RuntimeError(other)
         ex = self.spec.execution or {}
         if max_workers is None:
             max_workers = int(ex.get("max_workers", 1))

@@ -99,8 +99,11 @@ See [Errors → Orbit correction](../08_errors/07_correction.md).
    same in both): **multiparticle** (default) tracks a beam, with
    space charge from the Numerics tab; **envelope** runs the rms
    envelope, which loses no particle (transmission 100 %), with the
-   space charge of the beam current.  A multiparticle study runs
-   without surrogates.  An envelope study uses the surrogates ticked
+   space charge of the beam current.  A multiparticle study uses the
+   networks ticked for
+   [groups of superposed field maps](../13_surrogates/06_groups.md#in-studies),
+   after a check of its design lattice, and no weights of single maps.
+   An envelope study uses the surrogates ticked
    in the Surrogates tab when its design lattice with them agrees with
    the native run within 0.5 % (see
    [A study and its surrogates](../13_surrogates/01_overview.md#a-study-and-its-surrogates)),

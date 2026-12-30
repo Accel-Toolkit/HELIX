@@ -34,3 +34,14 @@ if(OpenMP_CXX_FOUND)
     message(STATUS "Building _tsc_kernels with OpenMP")
     target_link_libraries(_tsc_kernels PRIVATE OpenMP::OpenMP_CXX)
 endif()
+
+# Networks of groups of superposed field maps.  -ffp-contract=off is REQUIRED:
+# the kernel is bit-identical to linac_gen.surrogates.groups._push_numpy
+# (tests/surrogates/test_groups_kernel.py).
+pybind11_add_module(_slice_map_kernels slice_map_kernels.cpp)
+target_compile_options(_slice_map_kernels PRIVATE -O3 -march=native -ffp-contract=off)
+
+if(OpenMP_CXX_FOUND)
+    message(STATUS "Building _slice_map_kernels with OpenMP")
+    target_link_libraries(_slice_map_kernels PRIVATE OpenMP::OpenMP_CXX)
+endif()

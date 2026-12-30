@@ -1,0 +1,37 @@
+; A short proton line with overlapping field maps, for training networks (README.md).
+; Made up for this example: the maps are written by make_maps.py.
+; 5 MeV protons, 350 MHz, 20 mA; beam and steps: line.lgproj.
+; Three triplets of quadrupoles whose fields overlap.  In the first a corrector sits in the
+; middle quadrupole; in the second a buncher overlaps the first quadrupole.
+FREQ 350
+DRIFT 80 15 0
+; --- triplet 1 ---
+SUPERPOSE_MAP 0
+QF1 : FIELD_MAP 70 160 0 15 17 0 0 0 quad
+SUPERPOSE_MAP 100
+QD1 : FIELD_MAP 70 160 0 15 -31.2 0 0 0 quad
+SUPERPOSE_MAP 100
+CV1 : FIELD_MAP 70 160 0 15 0 0 0 0 steerer
+SUPERPOSE_MAP 200
+QF2 : FIELD_MAP 70 160 0 15 17 0 0 0 quad
+DRIFT 120 15 0
+; --- buncher and triplet 2 ---
+SUPERPOSE_MAP 0
+SET_SYNC_PHASE
+B1 : FIELD_MAP 100 100 -90 15 0 4 0 0 gap
+SUPERPOSE_MAP 60
+QF3 : FIELD_MAP 70 160 0 15 17 0 0 0 quad
+SUPERPOSE_MAP 160
+QD2 : FIELD_MAP 70 160 0 15 -31.2 0 0 0 quad
+SUPERPOSE_MAP 260
+QF4 : FIELD_MAP 70 160 0 15 17 0 0 0 quad
+DRIFT 120 15 0
+; --- triplet 3 ---
+SUPERPOSE_MAP 0
+QF5 : FIELD_MAP 70 160 0 15 17 0 0 0 quad
+SUPERPOSE_MAP 100
+QD3 : FIELD_MAP 70 160 0 15 -31.2 0 0 0 quad
+SUPERPOSE_MAP 200
+QF6 : FIELD_MAP 70 160 0 15 17 0 0 0 quad
+DRIFT 80 15 0
+END
