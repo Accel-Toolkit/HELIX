@@ -26,7 +26,8 @@ _TRUE_GRADIENT = 6.0
 # The exact SC config match()'s gradient path builds internally — kept in
 # sync so the target computed here matches what the matcher optimises.
 _SC = SpaceChargeConfig(nx=32, ny=32, nz=32, grid_extent=4.0,
-                        use_gpu="cpu", grid_mode="adaptive")
+                        use_gpu="cpu", grid_mode="adaptive",
+                        green_build="symmetric")
 
 
 def _bcfg():
@@ -180,7 +181,8 @@ def test_a_fixed_grid_gets_the_adaptive_only_warning():
     import warnings
 
     from linac_gen.pic.torch.solver import AdaptiveOnlyBackendWarning
-    fixed = SpaceChargeConfig(nx=32, ny=32, nz=32, grid_extent=4.0, use_gpu="cpu", grid_mode="fixed")
+    fixed = SpaceChargeConfig(nx=32, ny=32, nz=32, grid_extent=4.0, use_gpu="cpu", grid_mode="fixed",
+                              green_build="symmetric")           # the build of _SC, so that the two are one model
     with pytest.warns(AdaptiveOnlyBackendWarning, match="grid_mode='fixed'"):
         r = _residual_with(fixed)
     with warnings.catch_warnings():
@@ -309,4 +311,72 @@ def test_a_match_converges_alike_with_either_green_function(monkeypatch):
     assert new.cost < 1e-9 and old.cost < 1e-9
     assert new.x_final[0] == pytest.approx(_TRUE_GRADIENT, abs=3e-3)
     assert new.x_final[0] == pytest.approx(old.x_final[0], abs=1e-9)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
+# the Green function from one octant (green_build="symmetric"): the matcher's own setting from release 1.28.0
+# ----------------------------------------------------------------------------------------------------------------------
+def _spy_builders(monkeypatch):
+    from linac_gen.pic.torch import poisson as P
+    built = []
+    for name in ("build_integrated_greens_torch", "build_integrated_greens_symmetric_torch"):
+        real = getattr(P, name)
+        monkeypatch.setattr(P, name, lambda *a, _n=name, _f=real, **k: (built.append(_n), _f(*a, **k))[1])
+    return built
+
+
+def test_the_settings_of_this_file_are_the_matchers_own(monkeypatch):
+    """_SC above is "kept in sync" with what match() makes when no settings are handed in: checked here."""
+    import dataclasses
+
+    from linac_gen.matching import torch_objective
+    seen = []
+    real = torch_objective.build_torch_residual_sc
+
+    def spy(*a, sc_cfg, **k):
+        seen.append(sc_cfg)
+        return real(*a, sc_cfg=sc_cfg, **k)
+    monkeypatch.setattr(torch_objective, "build_torch_residual_sc", spy)     # match() imports it when it runs
+    match(_fodo(quad_gradient=9.0, set_size_x_mm=1.2), _bcfg(), algorithm="gradient", space_charge=True, max_iter=1)
+    assert len(seen) == 1 and dataclasses.asdict(seen[0]) == dataclasses.asdict(_SC)
+    assert seen[0].green_build == "symmetric" and seen[0].grid_mode == "adaptive"
+
+
+def test_the_matchers_own_settings_build_the_mirrored_kernel(monkeypatch):
+    """Without mp_sc_config every Green function of a match is built from one octant; settings that are handed in
+    keep the build they name (the exact one unless they say otherwise)."""
+    built = _spy_builders(monkeypatch)
+    match(_fodo(quad_gradient=9.0, set_size_x_mm=1.2), _bcfg(), algorithm="gradient", space_charge=True, max_iter=2)
+    assert built and set(built) == {"build_integrated_greens_symmetric_torch"}
+    del built[:]
+    match(_fodo(quad_gradient=9.0, set_size_x_mm=1.2), _bcfg(), algorithm="gradient", space_charge=True, max_iter=2,
+          mp_sc_config=_SC16)
+    assert built and set(built) == {"build_integrated_greens_torch"}
+
+
+def test_the_mirrored_kernel_gives_the_residual_and_the_jacobian_of_the_exact_one(monkeypatch):
+    """Two gradients, two sizes, the checkpointed step tracker and the batched Jacobian, on one mesh size."""
+    import dataclasses
+    built = _spy_builders(monkeypatch)
+    lat = _two_knob_line()
+    x = torch.tensor([6.0, -5.0], dtype=torch.float64)
+    mirrored = _residual_with_lattice(lat, dataclasses.replace(_SC16, green_build="symmetric"))
+    exact = _residual_with_lattice(lat, _SC16)
+    value = mirrored(x).detach()
+    jac = torch.autograd.functional.jacobian(mirrored, x, vectorize=True)
+    assert built and set(built) == {"build_integrated_greens_symmetric_torch"}     # every kernel from one octant
+    del built[:]
+    value_e = exact(x).detach()
+    jac_e = torch.autograd.functional.jacobian(exact, x, vectorize=True)
+    assert built and set(built) == {"build_integrated_greens_torch"}
+    assert float((value - value_e).abs().max()) < 1e-10            # mm
+    assert float(torch.linalg.norm(jac - jac_e) / torch.linalg.norm(jac_e)) < 1e-9
+    assert torch.equal(mirrored(x.clone().requires_grad_(True)).detach(), value)     # recorded = unrecorded, the same bits
+    h = 1e-6
+    for j in range(2):
+        e = torch.zeros(2, dtype=torch.float64)
+        e[j] = h
+        with torch.no_grad():
+            central = (mirrored(x + e) - mirrored(x - e)) / (2 * h)
+        assert torch.allclose(jac[:, j], central, rtol=1e-6, atol=1e-9)
 

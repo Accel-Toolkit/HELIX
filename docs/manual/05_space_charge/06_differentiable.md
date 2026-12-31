@@ -37,6 +37,11 @@ results = sim.run()
 
 In the GUI: **Numerics tab → SC engine → `torch`**.
 
+Add `green_build="symmetric"`, or name the method
+(`SpaceChargeConfig(method="differentiable_pic", ...)`), for the faster
+mirrored Green's function described [below](#the-greens-function-exact-or-mirrored);
+in the GUI set **Green's-function build** to `symmetric`.
+
 ## What it does
 
 The same eight-step PIC cycle as the production engine
@@ -45,6 +50,44 @@ IGF Hockney FFT → gather → kicks → inverse boost — implemented in
 `torch.float64` ops, on the CPU or on an NVIDIA GPU (below).  Without a
 gradient the CPU's deposit, gather and Green's function run on HELIX's
 threads with the same numbers (see Implementation below).
+
+## The Green's function: exact or mirrored
+
+The grid is refitted at every kick, so the cell-integrated Green's
+function is built at every kick; in a kick that is recorded for a
+gradient this is most of the time.  From release 1.28.0 the PyTorch
+solver follows `SpaceChargeConfig.green_build`, as the standard solver
+does:
+
+* `"exact"` evaluates the antiderivative on all (2n+1)³ vertices of the
+  doubled grid.  The solver did this up to 1.27.0 whatever the setting
+  said, and with it the results are those of 1.27.0 to the last bit.
+* `"symmetric"` evaluates the (n+2)³ vertices of the non-negative
+  displacements and mirrors the cells, about seven times fewer
+  evaluations: the kernel is even in each coordinate.  It equals the
+  exact one within that build's own rounding (2·10⁻¹³ of the peak at
+  32³, 9·10⁻¹³ at 64³) and is exactly even.  Its derivative with respect
+  to the cell widths is the exact build's to rounding.  A kick gives the
+  same bits with and without a gradient and for any number of threads.
+
+Where the differentiable model has settings of its own, it takes the
+mirrored build: `match(algorithm="gradient", space_charge=True)`
+without `mp_sc_config`, and the method `differentiable_pic`.  A
+`SpaceChargeConfig` that names neither a method nor a build has
+`green_build="exact"`, with every engine; a named method brings its
+own (the adaptive methods and `differentiable_pic` the mirrored one,
+also where other settings turn a configuration into one of them).  One
+configuration means one build in the tracker and in the differentiable
+model.  The window hands a gradient match the Numerics tab's settings,
+so there the build is the one chosen in that tab: the exact one in a new
+project and in projects saved by earlier releases.
+
+| Building the Green's function (14-core Mac, 2026-12-31) | exact | symmetric |
+|---|---|---|
+| 32³, recorded for a gradient (one thread) | 14 ms | 2.5 ms |
+| 32³, no gradient (HELIX's threads) | 5.1 ms | 2.0 ms |
+| 64³, recorded for a gradient | 115 ms | 20 ms |
+| 64³, no gradient | 28 ms | 10 ms |
 
 ## Scope — what it does NOT do
 
@@ -94,19 +137,25 @@ numpy PIC (14-core Mac, 2026-10-11).
 | comparison | rtol |
 |---|---|
 | torch IGF Green tensor vs numpy | 1e-10 |
+| mirrored IGF (`green_build="symmetric"`) vs the exact build | 1e-12 of the peak at 64³, 3e-12 at 96³, 4e-12 at 128³; the cells of the non-negative displacements bit for bit |
+| mirrored IGF vs the standard solver's mirrored build | 5e-12 of the peak |
 | torch Poisson solve vs `PoissonSolverFFT` | 1e-9 |
 | torch CIC / TSC deposit + gather vs numpy | 1e-12 |
 | `TorchPicSolver.kick` vs `PicSolver.kick` (matched grid mode) | 1e-9 |
 | End-to-end MP+SC tracking vs numpy `Tracker` | 5e-12 mm, mrad, deg on the lines of `test_torch_step_tracker_own_momentum.py` (the earlier tests of `test_torch_step_tracker.py` ask for 1e-6) |
 
 Tests under `tests/pic/torch/`,
-`tests/tracking/test_torch_step_tracker.py` and
-`tests/tracking/test_torch_step_tracker_own_momentum.py`.
+`tests/tracking/test_torch_step_tracker.py`,
+`tests/tracking/test_torch_step_tracker_own_momentum.py` and
+`tests/tracking/test_torch_step_tracker_green_build.py`.
 
 ## Implementation
 
 * `linac_gen.pic.torch.poisson.TorchPoissonSolverFFT` — IGF
-  Hockney FFT Poisson solver in PyTorch.
+  Hockney FFT Poisson solver in PyTorch; `green_build="exact"` or
+  `"symmetric"`
+  (`linac_gen.pic.torch.greens.build_integrated_greens_torch`,
+  `build_integrated_greens_symmetric_torch`).
 * `linac_gen.pic.torch.deposition` / `interpolation` — CIC + TSC
   deposit and gather using `index_put_(accumulate=True)`
   (autograd-safe scatter).

@@ -97,7 +97,13 @@ naming the offending variable / constraint / element.
   physics approximation.  The solve honours `mp_sc_config` (grid,
   extent, kernel) and `mp_n_particles` when you pass them (2026-07:
   they used to be silently ignored here); the defaults are a
-  CPU-friendly 32³ grid, ±4σ extent, 1500 particles.  Kicks the step
+  CPU-friendly 32³ grid, ±4σ extent, 1500 particles, and from release
+  1.28.0 the Green's function built from one octant and mirrored
+  (`green_build="symmetric"`: the same kernel to rounding, see
+  [Differentiable PIC](../05_space_charge/06_differentiable.md#the-greens-function-exact-or-mirrored));
+  settings you pass keep the build they name (the window passes the
+  Numerics tab's, the command line's `--mp-grid` and `--mp-extent`
+  keep the mirrored one).  Kicks the step
   tracker does not have are refused, with the element's name, and
   not left out of the model: a misaligned element, space-charge
   compensation (`SPACE_CHARGE_COMP`), a quadrupole with higher
@@ -128,9 +134,8 @@ Per-Jacobian cost vs number of knobs `N` (no SC, matrix tracking):
 | 8  | 10 ms   | 7 ms   | **1.4×** |
 | 16 | 37 ms   | 13 ms  | **2.8×** |
 
-Crossover ~5 knobs.  With space charge the crossover sits in the
-same range and the autograd Jacobian wins ~2.25× at N=8 (measured
-before release 1.26.2).  From 1.26.2 the space-charge Jacobian builds
+Crossover ~5 knobs without space charge.  With space charge it lies
+higher (the table below).  From 1.26.2 the space-charge Jacobian builds
 its Green function once per cell vertex also under a gradient.  On
 small test lines (16³ to 32³ grid, 1500 particles, runs made one after
 the other on the same machine) a one-knob match of three iterations
@@ -138,6 +143,28 @@ and a two-knob residual with its Jacobian took between a fifth and two
 fifths of the time, the larger grid gaining more, and the match at 32³
 a quarter to a third of the peak resident memory; the matched values
 are the same.
+
+From release 1.28.0 the matcher's own settings build the Green function
+from one octant and mirror it
+([Differentiable PIC](../05_space_charge/06_differentiable.md#the-greens-function-exact-or-mirrored)):
+the same kernel to rounding, so the same model.  On a line of N
+quadrupoles with every gradient adjustable (1,500 particles, 32³ grid,
+four exit conditions; one call each, started from an empty solver
+cache; 14-core Mac, 2026-12-31):
+
+| N | build | residual | reverse-mode Jacobian | finite-difference Jacobian |
+|---|---|---|---|---|
+| 2 | exact | 0.13 s | 1.17 s | 0.26 s |
+| 2 | symmetric | 0.07 s | 0.52 s | 0.14 s |
+| 6 | exact | 0.33 s | 3.48 s | 2.01 s |
+| 6 | symmetric | 0.20 s | 1.56 s | 1.15 s |
+| 16 | exact | 0.90 s | 9.48 s | 13.20 s |
+| 16 | symmetric | 0.51 s | 4.25 s | 8.12 s |
+
+The reverse-mode Jacobian gains more than the finite-difference one,
+because the Green function is a larger part of a recorded kick: at six
+gradients finite differences are still the cheaper Jacobian, at sixteen
+the reverse-mode one costs half.
 
 Internally the engine calls
 `torch.autograd.functional.jacobian(..., vectorize=True)` and

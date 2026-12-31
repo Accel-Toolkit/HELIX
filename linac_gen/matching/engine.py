@@ -1597,7 +1597,11 @@ def _match(lattice, beam_cfg: BeamConfig, *,
             # self-validation used by the no-SC path does not apply.
             # mp_sc_config / mp_n_particles are honoured when given
             # (review round 2 — they used to be silently ignored here);
-            # the fallbacks are the historical CPU-friendly defaults.
+            # the fallbacks are the historical CPU-friendly defaults.  The
+            # mesh is refitted at every kick, so its Green's function is
+            # built from the non-negative displacements and mirrored
+            # (green_build="symmetric", from 1.28.0): the same kernel
+            # within rounding, at about a seventh of the evaluations.
             if mp_sc_config is not None:
                 sc_cfg = mp_sc_config
             else:
@@ -1605,6 +1609,7 @@ def _match(lattice, beam_cfg: BeamConfig, *,
                 sc_cfg = SpaceChargeConfig(
                     nx=32, ny=32, nz=32, grid_extent=4.0,
                     use_gpu="cpu", grid_mode="adaptive",
+                    green_build="symmetric",
                 )
             _bunch = 1500 if _mp_default else mp_n_particles
             r_torch = build_torch_residual_sc(

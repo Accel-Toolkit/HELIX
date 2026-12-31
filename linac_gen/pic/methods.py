@@ -41,7 +41,9 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping
 
-REGISTRY_VERSION = 1
+#: 2 (release 1.28.0): "differentiable_pic" builds its Green's function
+#: mirrored (``green_build="symmetric"``); in 1 it was the exact build.
+REGISTRY_VERSION = 2
 
 #: Values of the method-controlled fields that ``SpaceChargeConfig()``
 #: produced before named methods existed.
@@ -84,7 +86,8 @@ _GRID48_FIXED = {"nx": 48, "ny": 48, "nz": 48, "grid_extent": 7.0,
 # would only coarsen its cells: the named adaptive methods ignore the card
 # while their grid is adaptive ("auto").
 # An adaptive grid rebuilds its Green's function every kick, so the named
-# adaptive methods of the numpy PIC use the symmetric (mirrored) build.
+# adaptive methods of the numpy PIC and the PyTorch PIC's method, whose
+# grid is always adaptive, use the symmetric (mirrored) build.
 _GRID48_ADAPTIVE = {"nx": 48, "ny": 48, "nz": 48, "grid_extent": 6.0,
                     "green_kind": "igf", "grid_card": "auto"}
 _NUMPY_ADAPTIVE = {**_GRID48_ADAPTIVE, "green_build": "symmetric"}
@@ -147,7 +150,8 @@ _SPECS: tuple[MethodSpec, ...] = (
         "resizes its grid to the beam.",
         pinned={"sc_backend": "torch", "grid_mode": "adaptive"},
         # the torch PIC has no grid-extent setting a card could change
-        params={**_GRID48_ADAPTIVE, "kernel": "cic", "grid_card": "apply"},
+        params={**_GRID48_ADAPTIVE, "kernel": "cic", "grid_card": "apply",
+                "green_build": "symmetric"},
         default_candidate=False),
     MethodSpec(
         "halo_pic", "HALO-PIC (experimental)",

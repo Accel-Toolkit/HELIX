@@ -71,23 +71,28 @@ def _cacheable(grid_min, grid_max) -> bool:
     return not (wrapped(grid_min) or wrapped(grid_max))
 
 
-def _solver_for(grid_min, grid_max, n_grid, green_kind, dtype, device):
+def _solver_for(grid_min, grid_max, n_grid, green_kind, dtype, device,
+                green_build="exact"):
     if not _cacheable(grid_min, grid_max):
         return TorchPoissonSolverFFT(grid_min, grid_max, n_grid,
-                                     green_kind=green_kind, dtype=dtype,
+                                     green_kind=green_kind,
+                                     green_build=green_build, dtype=dtype,
                                      device=device)
     n = tuple(int(v) for v in n_grid)
     n_t = torch.tensor([float(v) for v in n], dtype=dtype, device=device)
     dx = (grid_max - grid_min) / (n_t - 1.0)        # the solver's expression
+    # the point kernel has one build: one entry whatever the setting says
     key = (n, tuple(dx.tolist()), green_kind, str(dtype), str(dx.device),
-           torch.is_inference_mode_enabled())
+           torch.is_inference_mode_enabled(),
+           green_build if green_kind == "igf" else "exact")
     with _SOLVER_LOCK:
         hit = _SOLVER_CACHE.get(key)
         if hit is not None:
             _SOLVER_CACHE.move_to_end(key)
             return hit[0]
     solver = TorchPoissonSolverFFT(grid_min, grid_max, n_grid,
-                                   green_kind=green_kind, dtype=dtype,
+                                   green_kind=green_kind,
+                                   green_build=green_build, dtype=dtype,
                                    device=device)
     nbytes = solver._G_fft.numel() * solver._G_fft.element_size()
     if nbytes <= _SOLVER_CACHE_MAX_BYTES:
@@ -112,7 +117,8 @@ def torch_pic_sc_kick(particles, cfg, *, ds_mm, gamma, beta, mass_mev,
     particles : (N, 6) tensor
         ``[x mm, x' mrad, y mm, y' mrad, dphi deg, dW MeV]``.
     cfg : SpaceChargeConfig
-        Provides ``nx/ny/nz``, ``grid_extent``, ``kernel``, ``green_kind``.
+        Provides ``nx/ny/nz``, ``grid_extent``, ``kernel``, ``green_kind``
+        and ``green_build`` (``"exact"`` when the object has none).
     ds_mm : float
         Step length in mm.
     gamma, beta, mass_mev, wavelength_mm : float
@@ -144,6 +150,8 @@ def torch_pic_sc_kick(particles, cfg, *, ds_mm, gamma, beta, mass_mev,
                       else interpolate_cic_torch)
     n_grid = (int(cfg.nx), int(cfg.ny), int(cfg.nz))
     green_kind = getattr(cfg, "green_kind", "igf")
+    # how the cell-integrated kernel is built, as in the standard solver
+    green_build = getattr(cfg, "green_build", None) or "exact"
 
     # Phase space -> spatial [x, y, z]; boost the longitudinal axis to the
     # rest frame (z_rest = gamma * z_lab), exactly as PicSolver.kick.
@@ -165,7 +173,8 @@ def torch_pic_sc_kick(particles, cfg, *, ds_mm, gamma, beta, mass_mev,
     charges = torch.ones(n, dtype=dtype, device=device) * macro_charge
     rho = deposit_fn(coords, charges, grid_min, grid_max, n_grid,
                      dtype=dtype, device=device)
-    solver = _solver_for(grid_min, grid_max, n_grid, green_kind, dtype, device)
+    solver = _solver_for(grid_min, grid_max, n_grid, green_kind, dtype, device,
+                         green_build)
     ex, ey, ez = solver.solve(rho)
     e = interpolate_fn(ex, ey, ez, coords, grid_min, grid_max, n_grid,
                        dtype=dtype, device=device)               # (N, 3)

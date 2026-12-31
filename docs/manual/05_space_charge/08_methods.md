@@ -42,7 +42,7 @@ method's own defaults and can be changed without leaving the method.
 | `tsc_adaptive` | TSC, adaptive grid | TSC, adaptive grid, numpy, every kick | as `cic_adaptive` |
 | `cic_adaptive_reuse2`, `cic_adaptive_reuse4` | CIC, adaptive grid, field solved every 2nd / 4th kick | CIC, adaptive, numpy, every 2nd / 4th kick | as `cic_adaptive` |
 | `tsc_adaptive_reuse2`, `tsc_adaptive_reuse4` | TSC, adaptive grid, field solved every 2nd / 4th kick | TSC, adaptive, numpy, every 2nd / 4th kick | as `cic_adaptive` |
-| `differentiable_pic` | the PIC written in PyTorch ([Differentiable PIC](06_differentiable.md)) | torch engine, adaptive grid | 48³, ±6σ, IGF, CIC |
+| `differentiable_pic` | the PIC written in PyTorch ([Differentiable PIC](06_differentiable.md)) | torch engine, adaptive grid | 48³, ±6σ, IGF, CIC, symmetric build |
 | `halo_pic` | HALO-PIC (experimental; needs a trained corrector) | HALO engine | the classic grid |
 | `custom` | every setting chosen individually | — | the classic settings |
 
@@ -105,7 +105,8 @@ doubled grid; `symmetric` builds one octant and mirrors it.  The
 Green's function is even in each coordinate, so the two agree to
 rounding (about 5·10⁻¹³ of the peak at 48³); the mirrored one is exactly
 even.  It matters for adaptive grids, which rebuild it often; the
-adaptive methods use `symmetric`.
+adaptive methods and `differentiable_pic` use `symmetric`.  Every
+engine follows the setting (the PyTorch one from release 1.28.0).
 
 ### Field solved every K-th kick (`reuse_every`)
 

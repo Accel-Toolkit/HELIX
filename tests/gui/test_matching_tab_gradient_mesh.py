@@ -54,3 +54,28 @@ def test_least_squares_envelope_mesh_stays_none(qapp, mini_lattice,
     cfg = _click_match(mini_lattice, monkeypatch,
                        algo="least_squares", sc=True)
     assert cfg is None
+
+
+def test_gradient_sc_gets_the_numerics_tabs_green_function_build(qapp, mini_lattice, monkeypatch):
+    """The window hands the matcher the Numerics tab's settings, the build of the Green's function among them:
+    the exact one in a new window, the mirrored one once the tab says so.  (The matcher's own mirrored build is
+    for a call that hands it no settings.)"""
+    from linac_gen_gui.interphase.app import InterphaseWindow
+    from linac_gen_gui.interphase.tabs import matching_tab as mt
+    monkeypatch.setattr(mt._MatchWorker, "start", lambda self: None)
+    win = InterphaseWindow()
+    try:
+        win.state.set_lattice(mini_lattice, "mini.dat")
+        tab = win.matching_tab
+        tab._aa_algorithm.setCurrentText("gradient")
+        tab._aa_sc.setChecked(True)
+        seen = []
+        for build in ("exact", "symmetric"):
+            win.convergence_tab._fixed_green_build.setCurrentText(build)
+            tab._on_match_clicked()
+            seen.append(tab._aa_worker._mp_sc_config.green_build)
+            tab._aa_tick.stop()
+        assert seen == ["exact", "symmetric"]
+    finally:
+        win.close()
+        win.deleteLater()

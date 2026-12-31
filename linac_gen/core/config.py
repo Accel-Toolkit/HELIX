@@ -318,9 +318,9 @@ class SpaceChargeConfig:
     # ~7x fewer evaluations, equal within the exact build's own rounding:
     # ~5e-13 of the kernel's peak at 48^3, growing with the grid, 3e-12 at
     # 96^3).  Matters where the kernel is rebuilt every kick, i.e. on
-    # adaptive grids.  The torch PIC builds its own Green's function and
-    # ignores it.  Unset: "symmetric" for the named adaptive methods of the
-    # numpy PIC, else "exact".
+    # adaptive grids.  The torch PIC follows it too (from 1.28.0; before,
+    # it always built "exact").  Unset: "symmetric" for the named adaptive
+    # methods of the numpy PIC and for "differentiable_pic", else "exact".
     green_build: str | None = None
     # Solve the bunched-beam field on every reuse_every-th kick and, on the
     # kicks between, rescale the last solved field to the beam's current

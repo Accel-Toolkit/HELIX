@@ -118,8 +118,12 @@ cell corner, and until 2026-10-12 it was built on one thread.)*
 Green's function is even in each coordinate, so the result equals the
 full build to rounding (about 5·10⁻¹³ of its peak at 48³) and is
 exactly even.  It costs about a sixth of the full build on one thread
-(see the table).  The named adaptive [methods](08_methods.md) use it;
-everything else keeps the full build.
+(see the table).  The named adaptive [methods](08_methods.md), the
+PyTorch solver's method and the gradient matcher's own settings use it;
+settings that name neither a method nor a build keep the full one.
+The PyTorch solver follows the setting from release 1.28.0
+([Differentiable PIC](06_differentiable.md#the-greens-function-exact-or-mirrored));
+before, it built the full one whatever was set.
 
 ## Configuration
 

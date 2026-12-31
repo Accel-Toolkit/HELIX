@@ -80,12 +80,21 @@ def test_build_choice_reaches_the_pic_solver():
 def test_defaults_per_method():
     assert SpaceChargeConfig().green_build == "exact"
     assert SpaceChargeConfig(grid_mode="adaptive").green_build == "exact"
-    for name in ("cic_fixed", "tsc_fixed", "differentiable_pic"):
+    for name in ("cic_fixed", "tsc_fixed"):
         assert SpaceChargeConfig(method=name).green_build == "exact"
-    for name in ("cic_adaptive", "tsc_adaptive"):
+    # the PyTorch PIC's grid is always adaptive: mirrored too, from 1.28.0
+    for name in ("cic_adaptive", "tsc_adaptive", "differentiable_pic"):
         cfg = SpaceChargeConfig(method=name)
         assert cfg.green_build == "symmetric" and cfg.method == name
         # the exact build is a param of the same method
         cfg = SpaceChargeConfig(method=name, green_build="exact")
         assert cfg.method == name
     assert methods.CLASSIC["green_build"] == "exact"
+    # settings that name neither a method nor a build have the exact one with either engine, whatever label they get
+    plain = SpaceChargeConfig(sc_backend="torch", grid_mode="adaptive")
+    assert plain.green_build == "exact" and plain.method == "differentiable_pic"
+    assert SpaceChargeConfig(sc_backend="torch", grid_mode="adaptive", green_build="symmetric").method \
+        == "differentiable_pic"
+    # a named method turned into the PyTorch method by its other settings takes that method's build
+    assert SpaceChargeConfig(method="cic_fixed", sc_backend="torch", grid_mode="adaptive").green_build == "symmetric"
+    assert methods.REGISTRY_VERSION == 2                       # the table changed with release 1.28.0

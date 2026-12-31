@@ -16,6 +16,7 @@ import torch.nn.functional as F
 
 from linac_gen.pic.torch import cpu_kernels as _cpu
 from linac_gen.pic.torch.greens import (
+    build_integrated_greens_symmetric_torch,
     build_integrated_greens_torch,
     build_point_greens_torch,
 )
@@ -43,14 +44,25 @@ class TorchPoissonSolverFFT:
     """Differentiable 3-D FFT Poisson solver (open BC, Hockney's method)."""
 
     def __init__(self, grid_min, grid_max, n_grid, *,
-                 green_kind: str = "igf",
+                 green_kind: str = "igf", green_build: str = "exact",
                  dtype: torch.dtype = torch.float64, device=None):
+        """``green_build`` — how the cell-integrated Green's function is
+        built: ``"exact"`` evaluates every displacement
+        (:func:`~linac_gen.pic.torch.greens.build_integrated_greens_torch`),
+        ``"symmetric"`` the non-negative ones and mirrors them
+        (:func:`~linac_gen.pic.torch.greens.build_integrated_greens_symmetric_torch`):
+        about seven times fewer evaluations, equal within the exact build's
+        own rounding.  The point kernel has one build."""
         if green_kind not in ("igf", "point"):
             raise ValueError(
                 f"green_kind must be 'igf' or 'point', got {green_kind!r}")
+        if green_build not in ("exact", "symmetric"):
+            raise ValueError(
+                f"green_build must be 'exact' or 'symmetric', got {green_build!r}")
         self.dtype = dtype
         self.device = device
         self.green_kind = green_kind
+        self.green_build = green_build
 
         self.grid_min = torch.as_tensor(grid_min, dtype=dtype, device=device)
         self.grid_max = torch.as_tensor(grid_max, dtype=dtype, device=device)
@@ -62,8 +74,12 @@ class TorchPoissonSolverFFT:
 
     # ------------------------------------------------------------------
     def _build_greens(self) -> None:
-        builder = (build_integrated_greens_torch if self.green_kind == "igf"
-                   else build_point_greens_torch)
+        if self.green_kind != "igf":
+            builder = build_point_greens_torch
+        elif self.green_build == "symmetric":
+            builder = build_integrated_greens_symmetric_torch
+        else:
+            builder = build_integrated_greens_torch
         G = builder(self.n_grid, self.dx, dtype=self.dtype, device=self.device)
         self._G_fft = _rfftn(G)
 

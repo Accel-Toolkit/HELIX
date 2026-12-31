@@ -24,6 +24,7 @@ _sync_torch()
 __all__ = [
     "torch_antideriv_igf",
     "build_integrated_greens_torch",
+    "build_integrated_greens_symmetric_torch",
     "build_point_greens_torch",
 ]
 
@@ -129,6 +130,89 @@ def _igf_torch_vertex(n_grid, dx, *, dtype, device) -> torch.Tensor:
         ) / vol
     # Natural displacement order (-n ... n-1) -> Hockney wrap.
     G = torch.roll(G, shifts=(-nx, -ny, -nz), dims=(0, 1, 2))
+    return G * (1.0 / (4.0 * PI * EPSILON_0))
+
+
+def build_integrated_greens_symmetric_torch(n_grid, dx, *,
+                                            dtype: torch.dtype = torch.float64,
+                                            device=None) -> torch.Tensor:
+    """The cell-integrated Green's function from the non-negative
+    displacements only, mirrored into the doubled (2n) grid.
+
+    Torch mirror of ``PoissonSolverFFT._build_integrated_greens_symmetric``
+    (``green_build="symmetric"``).  The cell average of 1/r over a box
+    centred at displacement (i, j, k)·d is even in each of i, j and k, so
+    the cells 0 … n of every axis determine the kernel: the antiderivative
+    is evaluated on the (n+2)³ vertices (v − 0.5)·d, v = 0 … n+1, instead
+    of the (2n+1)³ of :func:`build_integrated_greens_torch`, about seven
+    times fewer, and each cell is copied to its mirror places (index m
+    holds displacement m for m < n and |m − 2n| for m ≥ n) by slices and
+    flips.
+
+    The vertices, the antiderivative and the eight-term cell difference
+    are those of the exact build for the cells with i, j, k ≥ 0.  A
+    mirrored cell takes its partner's value where the exact build
+    evaluates the corners on the negative side; the two differ by the
+    rounding of that difference (about 2e-13 of the kernel's peak at 32³,
+    1e-12 at 64³).  The kernel is exactly even.
+
+    Differentiable with respect to ``dx`` like the exact build: the
+    derivative of a mirrored cell is that of its partner.  Without a
+    gradient the antiderivative and the cell differences run in fixed
+    pieces on HELIX's threads, as in the exact build, and give the values
+    of the single call bit for bit, at any thread count.
+    """
+    dx = torch.as_tensor(dx, dtype=dtype, device=device)
+    return _igf_torch_octant(n_grid, dx, dtype=dtype, device=device)
+
+
+def _igf_torch_octant(n_grid, dx, *, dtype, device) -> torch.Tensor:
+    """One octant of the shared-vertex IGF, mirrored into the Hockney layout."""
+    nx, ny, nz = (int(n) for n in n_grid)
+    dxx, dyy, dzz = dx[0], dx[1], dx[2]
+    vx = (torch.arange(0, nx + 2, dtype=dtype, device=device) - 0.5) * dxx
+    vy = (torch.arange(0, ny + 2, dtype=dtype, device=device) - 0.5) * dyy
+    vz = (torch.arange(0, nz + 2, dtype=dtype, device=device) - 0.5) * dzz
+    vol = dxx * dyy * dzz
+    if (_cpu.enabled() and _cpu.plain(vx, vy, vz)
+            and (ny + 2) * (nz + 2) >= _SLAB_PLANE_POINTS):
+        # no gradient: slabs of 16 planes on HELIX's threads, each computed
+        # exactly as in one call (cpu_kernels.parallel)
+        F = torch.empty((nx + 2, ny + 2, nz + 2), dtype=dtype,
+                        device=vx.device)
+
+        def antideriv(a, b):
+            F[a:b] = torch_antideriv_igf(vx[a:b, None, None],
+                                         vy[None, :, None],
+                                         vz[None, None, :])
+        _cpu.parallel(antideriv, nx + 2, 16)
+        G = torch.empty((nx + 1, ny + 1, nz + 1), dtype=dtype,
+                        device=vx.device)
+
+        def cells(a, b):
+            lo, hi = F[a:b], F[a + 1:b + 1]
+            G[a:b] = (
+                hi[:, 1:, 1:] - lo[:, 1:, 1:] - hi[:, :-1, 1:]
+                - hi[:, 1:, :-1] + lo[:, :-1, 1:] + lo[:, 1:, :-1]
+                + hi[:, :-1, :-1] - lo[:, :-1, :-1]
+            ) / vol
+        _cpu.parallel(cells, nx + 1, 16)
+    else:
+        F = torch_antideriv_igf(vx[:, None, None], vy[None, :, None],
+                                vz[None, None, :])
+        G = (
+            F[1:, 1:, 1:] - F[:-1, 1:, 1:] - F[1:, :-1, 1:] - F[1:, 1:, :-1]
+            + F[:-1, :-1, 1:] + F[:-1, 1:, :-1] + F[1:, :-1, :-1]
+            - F[:-1, :-1, :-1]
+        ) / vol
+    # G[i, j, k] for the displacements 0 … n of every axis; index m of the
+    # Hockney layout holds displacement m (m < n) or m − 2n (m ≥ n), whose
+    # cell is that of |m − 2n| = 2n − m: the cells 0 … n−1, then n … 1.
+    # Slices and flips only, so the backward pass adds slices, in a fixed
+    # order on every device.
+    for axis, n in enumerate((nx, ny, nz)):
+        G = torch.cat([G.narrow(axis, 0, n),
+                       G.narrow(axis, 1, n).flip(axis)], dim=axis)
     return G * (1.0 / (4.0 * PI * EPSILON_0))
 
 

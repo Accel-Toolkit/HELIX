@@ -164,6 +164,11 @@ images.  See
 4. Click **Match**.
 5. **Apply** or **Save matched .dat** when done.
 
+The match takes the space-charge settings of the **Numerics tab**.  Set
+**Green's-function build** there to `symmetric` for derivatives that
+cost about half (the same Green's function to rounding, from release
+1.28.0).
+
 This is the only HELIX matcher that solves *through* non-linear
 PIC space charge.  See
 [Gradient algorithm](../07_matching/06_gradient_algorithm.md).

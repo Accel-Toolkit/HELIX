@@ -188,8 +188,8 @@ def test_cached_result_equals_uncached_solver():
     _, cached = _kick(X)
     orig = SK._solver_for
     try:
-        SK._solver_for = lambda gmin, gmax, n, kind, dtype, device: SK.TorchPoissonSolverFFT(
-            gmin, gmax, n, green_kind=kind, dtype=dtype, device=device)
+        SK._solver_for = lambda gmin, gmax, n, kind, dtype, device, build="exact": SK.TorchPoissonSolverFFT(
+            gmin, gmax, n, green_kind=kind, green_build=build, dtype=dtype, device=device)
         _, direct = _kick(X)
     finally:
         SK._solver_for = orig
@@ -264,8 +264,8 @@ def _cfg(n=8):
 def _uncached(fn):
     """Run fn with the pre-cache code path (a fresh solver every call)."""
     orig = SK._solver_for
-    SK._solver_for = lambda gmin, gmax, n, kind, dtype, device: SK.TorchPoissonSolverFFT(
-        gmin, gmax, n, green_kind=kind, dtype=dtype, device=device)
+    SK._solver_for = lambda gmin, gmax, n, kind, dtype, device, build="exact": SK.TorchPoissonSolverFFT(
+        gmin, gmax, n, green_kind=kind, green_build=build, dtype=dtype, device=device)
     try:
         return fn()
     finally:

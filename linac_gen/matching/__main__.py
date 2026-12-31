@@ -220,6 +220,26 @@ def _make_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _mp_sc_config(args):
+    """The space-charge settings of --mp-grid / --mp-extent, None without
+    either.  For the gradient algorithm they are the engine's own settings
+    with another mesh, so they build the Green's function as those do
+    (mirrored, from 1.28.0); the multiparticle cost of the other
+    algorithms keeps the build it had."""
+    if args.mp_grid is None and args.mp_extent is None:
+        return None
+    from linac_gen.core.config import SpaceChargeConfig
+    _nx = int(args.mp_grid) if args.mp_grid is not None else 32
+    build = ({"green_build": "symmetric"} if args.algorithm == "gradient"
+             else {})
+    return SpaceChargeConfig(
+        nx=_nx, ny=_nx, nz=_nx,
+        grid_extent=(float(args.mp_extent)
+                     if args.mp_extent is not None else 4.0),
+        use_gpu="cpu", grid_mode="adaptive", **build,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     from linac_gen.cli.common import make_console_encoding_safe
     make_console_encoding_safe()
@@ -258,16 +278,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # PIC mesh override for particle-based costs (MP cost solver and the
     # gradient+SC bunch).  None -> the engine's documented fallbacks.
-    mp_sc_config = None
-    if args.mp_grid is not None or args.mp_extent is not None:
-        from linac_gen.core.config import SpaceChargeConfig
-        _nx = int(args.mp_grid) if args.mp_grid is not None else 32
-        mp_sc_config = SpaceChargeConfig(
-            nx=_nx, ny=_nx, nz=_nx,
-            grid_extent=(float(args.mp_extent)
-                         if args.mp_extent is not None else 4.0),
-            use_gpu="cpu", grid_mode="adaptive",
-        )
+    mp_sc_config = _mp_sc_config(args)
 
     result = match(lattice, beam_cfg,
                    space_charge=args.space_charge,

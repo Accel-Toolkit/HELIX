@@ -168,10 +168,15 @@ def torch_engine():
     p = rng.normal(size=(200_000, 6)) * [1.0, 1.0, 1.2, 1.0, 3.0, 0.01]
     kw = dict(ds_mm=10.0, gamma=1.0027, beta=0.0735, mass_mev=938.272,
               wavelength_mm=923.0, macro_charge=1e-15)
-    for kind in ("cic", "tsc"):
+    # both builds of the Green's function: every vertex, and one octant
+    # mirrored (what the torch engine's own method takes)
+    for kind, build in (("cic", "exact"), ("tsc", "exact"),
+                        ("cic", "symmetric"), ("tsc", "symmetric")):
         cfg = SpaceChargeConfig(nx=32, ny=32, nz=32, grid_extent=4.0,
                                 grid_mode="adaptive", sc_backend="torch",
-                                kernel=kind)
+                                kernel=kind, green_build=build)
+        which = kind.upper() + (", mirrored Green's function"
+                                if build == "symmetric" else "")
 
         def kick(device):
             """The kick (particles out minus in), computed on ``device``."""
@@ -187,18 +192,22 @@ def torch_engine():
         t_gpu, gpu = timed(lambda: kick(DEVICE))
         again = kick(DEVICE)
         r = rel(gpu, cpu)
-        report(f"torch engine, one {kind.upper()} kick, GPU vs CPU",
+        report(f"torch engine, one {which} kick, GPU vs CPU",
                r < RTOL, f"max relative difference {r:.1e} "
                f"(CPU {t_cpu * 1e3:.1f} ms, GPU {t_gpu * 1e3:.1f} ms; "
                f"200k particles, 32^3)")
-        report(f"torch engine, {kind.upper()} kick repeats on the GPU",
+        report(f"torch engine, {which} kick repeats on the GPU",
                same_bits(gpu, again), "two GPU kicks, same bits")
+    # the torch engine as its own method runs it: the mirrored Green's function
     t_cpu, (m_cpu, _, ran_cpu) = timed(lambda: whole_run(
-        20_000, sc_backend="torch", grid_mode="adaptive", use_gpu="cpu"), 1)
+        20_000, sc_backend="torch", grid_mode="adaptive", use_gpu="cpu",
+        green_build="symmetric"), 1)
     t_gpu, (m_gpu, p_gpu, ran_gpu) = timed(lambda: whole_run(
-        20_000, sc_backend="torch", grid_mode="adaptive", use_gpu=DEVICE), 1)
+        20_000, sc_backend="torch", grid_mode="adaptive", use_gpu=DEVICE,
+        green_build="symmetric"), 1)
     _, p_again, _ = whole_run(20_000, sc_backend="torch",
-                              grid_mode="adaptive", use_gpu=DEVICE)
+                              grid_mode="adaptive", use_gpu=DEVICE,
+                              green_build="symmetric")
     want = "cuda" if DEVICE == "cuda" else "cpu"
     report("torch engine, whole run on the device asked for",
            ran_cpu["device"] == "cpu" and ran_gpu["device"] == want,
