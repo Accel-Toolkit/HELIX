@@ -10,7 +10,7 @@ A thin material foil that applies, per macroparticle:
       - ``"landau"``   — Landau distribution, correct for thin absorbers
         (kappa = xi/T_max < 0.01, e.g. a 600 ug/cm2 stripper foil at
         800 MeV has kappa ~ 3e-5).  A Gaussian is badly wrong here: it
-        assigns ~44 % of particles a net energy GAIN, unphysical for a
+        assigns ~46 % of particles a net energy GAIN, unphysical for a
         passive absorber.
       - ``"gaussian"`` — Bohr Gaussian, correct for thick absorbers
         (kappa > 10) and kept for backward compatibility.
@@ -34,7 +34,8 @@ diffusion process.  The envelope solver applies
     D = diag(0, theta0^2, 0, theta0^2, 0, sigma_E^2)
 
 (theta0 = Highland rms plane angle in mrad, sigma_E = Bohr straggling
-width in MeV — see :meth:`envelope_diffusion`), and the Bethe-Bloch
+width with its relativistic factor in MeV — see
+:meth:`envelope_diffusion`), and the Bethe-Bloch
 mean loss is applied to the reference energy (the natural bookkeeping
 for a centred-Sigma description; equivalent to the MP convention to
 first order since <dE> / W ~ 1e-6 here).
@@ -480,29 +481,62 @@ class Foil(ThinKickElement):
         return (f_p, float(h0), float(e10))
 
     def _energy_loss_sigma_MeV(self, beam_or_ref) -> float:
-        """Gaussian-approximation straggling width (Bohr's formula).
+        """rms width of the energy loss: Bohr's formula with its
+        relativistic factor.
 
-        σ_E² (MeV²)  =  K · z² · (Z/A) · x  ·  (mass terms)
+            σ_E² = ξ · T_max · (1 − β²/2),   ξ = (K/2) · z² · (Z/A) · x / β²
 
-        where K ≈ 0.1535 MeV·cm²/g.  We use the high-energy ≪ relativistic
-        ≫ approximation σ_E = √(K · z² · Z/A · x) MeV.  This is exact at
-        ultra-relativistic and slightly under-estimates straggling at
-        non-relativistic energies — acceptable for a first-pass model.
+        with K the Bethe constant 0.307075 MeV·cm²/mol, x in g/cm² and
+        T_max of :meth:`_t_max_MeV`.  For a projectile much heavier than
+        the electron T_max = 2 m_e c² β²γ², and this is
 
-        NOTE: this is the width of the GAUSSIAN straggling model (and the
-        envelope solver's Σ_WW diffusion term).  In the Landau regime the
-        loss distribution has no meaningful finite width parameter — its
-        variance is dominated by rare large single-collision transfers
-        (formally divergent, T_max-truncated in the sampler) — so this σ
-        should be read as conventional rms-level bookkeeping there.
+            σ_E² = K m_e c² · z² · (Z/A) · x · γ² (1 − β²/2),
+            K m_e c² = 0.1569 MeV² cm²/g:
+
+        Bohr's non-relativistic value 0.1569 z² (Z/A) x times
+        (1 − β²/2)/(1 − β²).  It is the second moment of the
+        single-collision spectrum ξ (1 − β² T/T_max) / T² up to T_max, and
+        with it the variance of the loss in a layer, thin or thick, in
+        which the particle's velocity changes little (the variance of
+        Vavilov's distribution).  It is Bohr's variance as the Geant4
+        Physics Reference Manual gives it for thick absorbers (after ICRU
+        Report 49), with no cut on the knocked-on electrons;
+        tests/elements/test_foil.py pins it against that form, against the
+        textbook form and against a direct simulation of the single
+        collisions.
+
+        Until 1.28.0 this method returned √(0.1535 z² (Z/A) x): without the
+        factor γ² (1 − β²/2), and with K/2 where K m_e c² belongs.  That is
+        1 % too small at 2 MeV, 6 % at 100 MeV and 33 % at 800 MeV (6.8
+        where it is 10.2 keV, 600 μg/cm² of carbon), and a third of the
+        value at 3 GeV.
+
+        Used by: the GAUSSIAN straggling model, which draws the loss with
+        this width, and the envelope solver, which adds σ_E² to Σ_WW in
+        every straggling mode.  In the Landau regime this variance is
+        carried by rare hard collisions (in Landau's law the core of the
+        distribution is 4 ξ wide), and the Landau sampler of
+        :meth:`_sample_energy_loss_MeV` does not use this method: its tail,
+        cut at T_max, has no factor (1 − β² T/T_max), so its own rms is
+        √(ξ T_max) — 12.7 keV in the example above.
+
+        Not valid for electrons and positrons: an electron's largest
+        transfer is half its kinetic energy, where :meth:`_t_max_MeV` gives
+        the whole, the collision spectrum is Møller's or Bhabha's, and
+        radiation adds to the loss and to its spread.  (For an electron
+        this method gave 6.8 keV at every energy until 1.28.0 and gives
+        76 keV at 250 MeV now, 600 μg/cm² of carbon; neither is the
+        electron's spread.)
         """
         ref = self._ref_of(beam_or_ref)
         mat = _MATERIALS[self.material]
         x_g_cm2 = self.thickness_ug_cm2 * 1e-6
         z_proj = abs(ref.species.charge)
-        if x_g_cm2 <= 0.0:
+        beta2 = ref.beta * ref.beta
+        if x_g_cm2 <= 0.0 or beta2 <= 0.0:
             return 0.0
-        var = 0.1535 * (z_proj ** 2) * (mat["Z"] / mat["A"]) * x_g_cm2
+        xi = 0.5 * _K_BETHE * (z_proj ** 2) * (mat["Z"] / mat["A"]) * x_g_cm2 / beta2
+        var = xi * self._t_max_MeV(ref) * (1.0 - 0.5 * beta2)
         return float(math.sqrt(var))
 
     # -- Landau / Vavilov straggling machinery -------------------------------
@@ -512,8 +546,8 @@ class Foil(ThinKickElement):
 
         ξ = 0.1535 (MeV·cm²/g) · z² · (Z/A) / β² · x[g/cm²]
 
-        (0.1535 = K/2 with K the Bethe constant 0.307075 MeV·cm²/g —
-        the same constant the Bohr σ above uses.)
+        (0.1535 = K/2 with K the Bethe constant 0.307075 MeV·cm²/mol,
+        rounded; the Bohr σ above takes K/2 unrounded, 0.02 % more.)
         """
         ref = self._ref_of(beam_or_ref)
         mat = _MATERIALS[self.material]
@@ -829,18 +863,22 @@ class Foil(ThinKickElement):
 
             D[1,1] = D[3,3] = (θ₀ · 10³)²   [mrad²]  (Highland rms plane
                                                        angle θ₀ in rad)
-            D[5,5] = σ_E²                    [MeV²]   (Bohr straggling)
+            D[5,5] = σ_E²                    [MeV²]   (Bohr straggling
+                                                       with its relativistic
+                                                       factor)
 
         and ``dE_mean_MeV`` is the Bethe-Bloch mean loss to subtract
         from the reference energy.  Physics: for a zero-mean stochastic
         kick with second moments D, the exact moment update is
         Σ ← M Σ Mᵀ + D with M the mean map (here the identity).
 
-        Σ_WW uses the Gaussian (Bohr) variance in EVERY straggling mode:
-        in the Landau regime the loss distribution has no meaningful
-        finite second moment (tail-truncation-dominated), so the Bohr
-        value is kept as the conventional rms-level diffusion
-        coefficient — see :meth:`_energy_loss_sigma_MeV`.
+        Σ_WW takes the variance of :meth:`_energy_loss_sigma_MeV` in
+        EVERY straggling mode: σ_E² = ξ T_max (1 − β²/2) is the variance
+        of the loss in a thin layer as in a thick one, as long as the
+        particle's velocity changes little in it.  In the Landau regime
+        it is carried by rare hard collisions, not by the core of the
+        distribution, so the Gaussian that Σ stands for has the right
+        second moment and a very different shape.
         """
         theta_mrad = self._highland_theta_rms(ref) * 1e3
         sigma_E = self._energy_loss_sigma_MeV(ref)

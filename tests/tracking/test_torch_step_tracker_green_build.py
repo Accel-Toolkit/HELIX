@@ -155,7 +155,11 @@ def test_the_derivative_is_that_of_the_calculation(quantity, quad_first):
     h = 1e-6
     central = (value(8.0 + h) - value(8.0 - h)) / (2 * h)
     mine = _derivative("symmetric", quantity, quad_first=quad_first)
-    assert mine == pytest.approx(central, rel=2e-7)
+    # The pass is only piecewise smooth in the gradient (particles change cells), so the step has to stay small and
+    # the difference carries its rounding: at this step up to 5e-8 on macOS and 1.3e-6 on Linux (the energy spread
+    # with the first kick in the quadrupole), and 1e-5 at a ten times smaller or larger step.  What this line is
+    # for is far larger: without the kernel's own derivative the four cases are off by 0.25 to 110.
+    assert mine == pytest.approx(central, rel=1e-4)
     assert mine == pytest.approx(_derivative("exact", quantity, quad_first=quad_first), rel=1e-8)
 
 

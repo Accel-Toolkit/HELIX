@@ -43,13 +43,60 @@ A foil does two things to each macroparticle:
    800 MeV protons and 20 % larger for 24 MeV ones.)
 
 2. **Energy loss** — the mean ionisation loss (Bethe–Bloch, tabulated
-   at minimum-ionising rates per material) is subtracted from `dw`,
-   with Bohr/Vavilov **straggling** added as a Gaussian spread.
+   at minimum-ionising rates per material) is subtracted from `dw`, and
+   the loss of each particle scatters about that mean (**straggling**):
+   by Landau's law in a thin foil, by a Gaussian in a thick one.
+   `auto`, the default, chooses by the ratio κ = ξ/T_max of the two
+   energies defined below (Landau below 0.01); `landau` and `gaussian`
+   force one of the two.
 
 Both effects scale with charge² and with thickness; the scattering
-also grows for low-momentum (low-βcp) beams.  They act only in
-multi-particle tracking — there is nothing to apply to an RMS
-envelope.
+also grows for low-momentum (low-βcp) beams.  In multi-particle
+tracking every particle draws its own kicks.  The envelope solver adds
+their second moments to Σ — θ0² to the two angle variances and σ_E² to
+the energy variance — and takes the mean loss from the reference
+energy.
+
+### The rms energy spread
+
+The Gaussian model draws the loss with the width σ_E, and the envelope
+solver adds σ_E² to the energy variance in every straggling mode.  σ_E
+is Bohr's formula with its relativistic factor:
+
+$$
+\sigma_E^2 = \xi\,T_\text{max}\,\bigl(1 - \beta^2/2\bigr),\qquad
+\xi = \frac{K}{2}\,z^2\,\frac{Z}{A}\,\frac{x}{\beta^2},\qquad
+T_\text{max} = \frac{2 m_e c^2\,\beta^2\gamma^2}{1 + 2\gamma\,m_e/M + (m_e/M)^2}
+$$
+
+with `K` = 0.307075 MeV cm²/mol, `x` the areal density in g/cm², `Z/A`
+of the foil, `z` the particle's charge number and `M` its mass.  For a
+particle much heavier than the electron this is
+0.1569 MeV² cm²/g · z² (Z/A) x · γ² (1 − β²/2): Bohr's non-relativistic
+value times (1 − β²/2)/(1 − β²).  The formula holds while the particle's
+velocity changes little in the foil.  It is not valid for electrons and
+positrons.
+
+| H⁻ energy (MeV) | 1 | 10 | 100 | 400 | 800 | 1000 | 3000 |
+|---|---|---|---|---|---|---|---|
+| σ_E of 600 μg/cm² of carbon (keV) | 6.86 | 6.89 | 7.23 | 8.44 | 10.19 | 11.11 | 20.86 |
+| the same up to HELIX 1.28.0 (keV) | 6.78 | 6.78 | 6.78 | 6.78 | 6.78 | 6.78 | 6.78 |
+
+Up to HELIX 1.28.0 the width was √(0.1535 z² (Z/A) x) at every energy,
+without the factor γ² (1 − β²/2).  In an envelope run through a foil,
+and in a multi-particle run with the Gaussian model, those versions
+added the value of the last row where the row above it belongs.
+Multi-particle runs with the Landau model did not change.
+
+In a thin foil σ_E² is carried by rare hard collisions: in Landau's law
+the core of the loss distribution is only 4 ξ wide (0.26 keV in the
+800 MeV column).  The Landau model samples Landau's law cut at T_max.
+Its tail has no factor (1 − β² T/T_max), so its own rms is √(ξ T_max),
+12.7 keV in that column, and a run comes close to it only with many
+particles (see the note on the particle count below).  For a foil as
+thin as that one, with ξ (65 eV) below the mean excitation energy of
+carbon (78 eV), Landau's law is itself only a rough picture of the
+core, which is wider in reality; σ_E² does not depend on the core.
 
 ### Example
 

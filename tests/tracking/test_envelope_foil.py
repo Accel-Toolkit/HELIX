@@ -144,3 +144,21 @@ def test_zero_thickness_foil_is_identity_for_envelope():
     i = results.element_names.index("STRIP")
     assert np.allclose(results.sigma_matrix[i], results.sigma_matrix[i - 1])
     assert results.ref_w_kin[i] == pytest.approx(W_KIN, rel=1e-15)
+
+
+# ── the energy diffusion in numbers (Bohr's formula with its relativistic factor, 1.28.1) ──
+
+@pytest.mark.parametrize("w_kin, keV", [(800.0, 10.194950), (1.0, 6.857860)])
+def test_envelope_foil_energy_diffusion_in_numbers(w_kin, keV):
+    """Σ_WW grows at 600 μg/cm² of carbon by (10.19 keV)² at 800 MeV and by (6.86 keV)² at 1 MeV: σ_E² = ξ T_max (1 − β²/2),
+    the numbers made without the element in tests/elements/test_foil.py.  Until 1.28.0 the growth was (6.78 keV)² at
+    every energy."""
+    lat = Lattice()
+    lat.add(Drift(name="D1", length=100.0, aperture=20.0))
+    lat.add(Foil(name="STRIP", material="C", thickness_ug_cm2=600.0))
+    lat.add(Drift(name="D2", length=100.0, aperture=20.0))
+    ref = ReferenceParticle(species=H_MINUS, w_kin=w_kin, frequency=FREQ)
+    results = EnvelopeSolver(lat, ref, INITIAL, current=0.0).run()
+    i = results.element_names.index("STRIP")
+    growth = results.sigma_matrix[i][5, 5] - results.sigma_matrix[i - 1][5, 5]
+    assert growth == pytest.approx((keV * 1e-3) ** 2, rel=1e-6)

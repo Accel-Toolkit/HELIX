@@ -340,8 +340,8 @@ def test_landau_rutherford_tail_amplitude():
 def test_landau_gain_fraction_negligible():
     """The pathology fix, part 2: essentially no net energy GAIN.
 
-    The Gaussian (Bohr) model gives ~44 % of particles a net gain at
-    the paper parameters (σ_E = 6.8 keV ≫ ⟨ΔE⟩ = 1.05 keV); the Landau
+    The Gaussian (Bohr) model gives ~46 % of particles a net gain at
+    the paper parameters (σ_E = 10.2 keV ≫ ⟨ΔE⟩ = 1.05 keV); the Landau
     left tail decays double-exponentially, so a gain needs λ < −4.1
     (P ≈ 1e-66): the sampled gain fraction must be < 0.5 % (it is 0).
     """
@@ -549,3 +549,151 @@ def test_a_seeded_run_through_a_foil_repeats():
         Simulation(lat, beam).run()
         outs.append(beam.particles.copy())
     assert np.array_equal(outs[0], outs[1])
+
+
+# ── the width of the Gaussian model: Bohr's formula with its relativistic factor ──
+#
+# σ_E² = ξ T_max (1 − β²/2) with ξ = (K/2) z² (Z/A) x / β².  Until 1.28.0 the element returned √(0.1535 z² (Z/A) x) at every
+# energy: without the factor γ² (1 − β²/2), and with K/2 where K m_e c² belongs — 6.8 keV where it is 10.2 keV for
+# 600 μg/cm² of carbon at 800 MeV.  The expected values below are made here, without the element's own helpers.
+
+_K_PDG = 0.307075            # MeV cm²/mol
+_ME_MEV = 0.51099895         # electron mass
+
+
+def _t_max_MeV(species, w_kin):
+    gamma = 1.0 + w_kin / species.mass
+    beta2 = 1.0 - 1.0 / gamma ** 2
+    m = _ME_MEV / species.mass
+    return 2.0 * _ME_MEV * beta2 * gamma ** 2 / (1.0 + 2.0 * gamma * m + m * m), beta2
+
+
+def _bohr_width_MeV(species, w_kin, z_over_a, ug_cm2):
+    """√(ξ T_max (1 − β²/2)), written out: √(K m_e c² z² (Z/A) x γ² (1 − β²/2) / (1 + 2γ m_e/M + (m_e/M)²))."""
+    t_max, beta2 = _t_max_MeV(species, w_kin)
+    xi = 0.5 * _K_PDG * species.charge ** 2 * z_over_a * ug_cm2 * 1e-6 / beta2
+    return math.sqrt(xi * t_max * (1.0 - beta2 / 2.0))
+
+
+@pytest.mark.parametrize("species", [H_MINUS, PROTON])
+@pytest.mark.parametrize("w_kin", [0.5, 2.0, 10.0, 100.0, 400.0, 800.0, 1000.0, 3000.0, 8000.0])
+@pytest.mark.parametrize("material, ug_cm2", [("C", 600.0), ("C", 380.0), ("Al", 2700.0), ("W", 1.93e6)])
+def test_the_width_of_the_gaussian_model_is_bohr_s_with_its_relativistic_factor(species, w_kin, material, ug_cm2):
+    """The formula over energies, materials and thicknesses.  (A check of the formula only where the layer would stop
+    the particle: the slowest of these particles do not cross 1.93 g/cm² of tungsten.)"""
+    mat = _MATERIALS[material]
+    ref = ReferenceParticle(species=species, w_kin=w_kin, frequency=162.5)
+    foil = Foil("F", material=material, thickness_ug_cm2=ug_cm2)
+    assert foil._energy_loss_sigma_MeV(ref) == pytest.approx(
+        _bohr_width_MeV(species, w_kin, mat["Z"] / mat["A"], ug_cm2), rel=1e-12)
+
+
+@pytest.mark.parametrize("w_kin, keV", [(1.0, 6.857860), (100.0, 7.227871), (800.0, 10.194950), (3000.0, 20.860018)])
+def test_the_width_for_600_ug_of_carbon_in_numbers(w_kin, keV):
+    """H⁻ through 600 μg/cm² of carbon (Z/A = 6/12.011), in keV.  Until 1.28.0: 6.783 keV at each of these energies."""
+    ref = ReferenceParticle(species=H_MINUS, w_kin=w_kin, frequency=162.5)
+    width = Foil("F", "C", 600.0)._energy_loss_sigma_MeV(ref) * 1e3
+    assert width == pytest.approx(keV, rel=1e-6)
+    assert abs(width - 6.783) > 0.07
+
+
+@pytest.mark.parametrize("w_kin", [1.0, 100.0, 800.0, 3000.0])
+def test_the_width_against_the_textbook_form(w_kin):
+    """The form of the textbooks for the Gaussian limit of a thick absorber (W. R. Leo, Techniques for Nuclear and
+    Particle Physics Experiments, on the energy loss distribution): σ₀² = 0.1569 ρ (Z/A) x MeV² with ρ x in g/cm², and
+    σ² = σ₀² (1 − β²/2)/(1 − β²).  That form is for a projectile far heavier than the electron and its constant has four
+    digits: for a proton it is good to 0.3 % up to 3 GeV."""
+    gamma = 1.0 + w_kin / PROTON.mass
+    beta2 = 1.0 - 1.0 / gamma ** 2
+    sigma0_sq = 0.1569 * (6.0 / 12.011) * 600.0e-6
+    textbook = math.sqrt(sigma0_sq * (1.0 - beta2 / 2.0) / (1.0 - beta2))
+    ref = ReferenceParticle(species=PROTON, w_kin=w_kin, frequency=162.5)
+    assert Foil("F", "C", 600.0)._energy_loss_sigma_MeV(ref) == pytest.approx(textbook, rel=3e-3)
+
+
+@pytest.mark.parametrize("species", [H_MINUS, PROTON])
+@pytest.mark.parametrize("w_kin", [1.0, 100.0, 800.0, 8000.0])
+def test_the_width_against_bohr_s_variance_from_the_constants_of_nature(species, w_kin):
+    """Bohr's variance as the Geant4 Physics Reference Manual gives it for thick absorbers (after ICRU Report 49), with
+    no cut on the energy of the knocked-on electrons: Ω² = 2π r_e² m_e c² N_el (z²/β²) T_max s (1 − β²/2), N_el s being
+    the electrons per cm², N_A (Z/A) x.  Built from the classical electron radius and Avogadro's number, not from K."""
+    r_e_cm, n_avogadro = 2.8179403262e-13, 6.02214076e23
+    t_max, beta2 = _t_max_MeV(species, w_kin)
+    electrons_per_cm2 = n_avogadro * (6.0 / 12.011) * 600.0e-6
+    variance = (2.0 * math.pi * r_e_cm ** 2 * _ME_MEV * electrons_per_cm2 * species.charge ** 2 / beta2
+                * t_max * (1.0 - beta2 / 2.0))
+    ref = ReferenceParticle(species=species, w_kin=w_kin, frequency=162.5)
+    assert Foil("F", "C", 600.0)._energy_loss_sigma_MeV(ref) == pytest.approx(math.sqrt(variance), rel=1e-6)
+
+
+def test_the_width_at_low_energy_is_bohr_s_non_relativistic_value():
+    """The other end: at 50 keV γ² (1 − β²/2) is 1.00005 and the width is √(0.1569 (Z/A) x), less the 0.05 % of the
+    proton's finite mass in T_max.  (Until 1.28.0 the element was 1.0 % below it.)"""
+    ref = ReferenceParticle(species=PROTON, w_kin=0.05, frequency=162.5)
+    bohr = math.sqrt(_K_PDG * _ME_MEV * (6.0 / 12.011) * 600.0e-6)
+    assert Foil("F", "C", 600.0)._energy_loss_sigma_MeV(ref) == pytest.approx(bohr, rel=1e-3)
+
+
+def test_the_width_is_the_rms_of_the_summed_single_collisions():
+    """A direct simulation of what the width stands for.  Every particle makes a Poisson number of collisions with
+    electrons; one collision transfers T with the density ξ (1 − β² T/T_max) / T² between T_min and T_max.  The variance
+    of the summed transfers, plus that of the transfers below T_min (ξ (T_min − β² T_min²/2T_max), 1.5 % of the whole
+    here), is the square of the width.  800 MeV protons through as much carbon as makes ξ = T_max, so that 100,000
+    particles give the rms to 0.25 %; the thickness enters through ξ alone.  The same sum without the factor
+    (1 − β² T/T_max) is 24 % above the width, the value until 1.28.0 33 % below it."""
+    rng = np.random.default_rng(20261231)
+    n, cut = 100_000, 100.0
+    t_max, beta2 = _t_max_MeV(PROTON, 800.0)
+    xi = t_max
+    ug_cm2 = xi * beta2 / (0.5 * _K_PDG * (6.0 / 12.011)) * 1e6
+    t_min = t_max / cut
+    counts = rng.poisson(xi * (1.0 / t_min - 1.0 / t_max), size=n)
+    particle = np.repeat(np.arange(n), counts)
+    t = 1.0 / (1.0 / t_min - rng.random(particle.size) * (1.0 / t_min - 1.0 / t_max))
+    keep = rng.random(particle.size) < 1.0 - beta2 * t / t_max
+    loss = np.bincount(particle[keep], weights=t[keep], minlength=n)
+    below = xi * (t_min - beta2 * t_min ** 2 / (2.0 * t_max))
+    ref = ReferenceParticle(species=PROTON, w_kin=800.0, frequency=162.5)
+    width = Foil("F", "C", ug_cm2)._energy_loss_sigma_MeV(ref)
+    assert math.sqrt(loss.var(ddof=1) + below) == pytest.approx(width, rel=0.015)
+
+
+def test_the_gaussian_model_draws_the_loss_with_that_width():
+    beam = _make_beam(species=H_MINUS, w_kin_MeV=800.0, n=400_000)
+    Foil("F", "C", 600.0, seed=42, straggling="gaussian").apply_kick(beam)
+    assert float(np.std(beam.particles[:, 5], ddof=1)) * 1e3 == pytest.approx(10.194950, rel=0.01)
+
+
+def test_the_landau_model_does_not_use_the_width(monkeypatch):
+    """The Landau sampler takes ξ and T_max, not the width of the Gaussian model: the draws of a thin foil did not
+    change with the width."""
+    beam = _make_beam(species=H_MINUS, w_kin_MeV=800.0, n=1000)
+    foil = Foil("F", "C", 600.0, seed=42)
+    assert foil.resolved_straggling_model(beam) == "landau"
+
+    def no(self, beam_or_ref):
+        raise AssertionError("the Landau model asked for the width of the Gaussian model")
+    monkeypatch.setattr(Foil, "_energy_loss_sigma_MeV", no)
+    foil.apply_kick(beam)
+    assert np.all(np.isfinite(beam.particles)) and float(np.std(beam.particles[:, 5])) > 0.0
+
+
+def test_the_width_goes_with_the_charge_number():
+    """ξ, and with it the variance, goes with z².  An alpha particle and a proton of the same velocity differ by the
+    factor 2 in the width, and by the alpha's four times smaller m_e/M in T_max (0.08 % of the width here)."""
+    from linac_gen.core.particle import Particle
+    alpha = Particle(mass=3727.3794, charge=2, name="alpha")
+    w_alpha = 800.0 / PROTON.mass * alpha.mass
+    ref_alpha = ReferenceParticle(species=alpha, w_kin=w_alpha, frequency=162.5)
+    ref_proton = ReferenceParticle(species=PROTON, w_kin=800.0, frequency=162.5)
+    foil = Foil("F", "C", 600.0)
+    assert foil._energy_loss_sigma_MeV(ref_alpha) == pytest.approx(
+        _bohr_width_MeV(alpha, w_alpha, 6.0 / 12.011, 600.0), rel=1e-12)
+    assert foil._energy_loss_sigma_MeV(ref_alpha) == pytest.approx(2.0 * foil._energy_loss_sigma_MeV(ref_proton), rel=2e-3)
+
+
+def test_the_width_grows_as_the_root_of_the_thickness_and_is_zero_without_a_foil():
+    ref = ReferenceParticle(species=H_MINUS, w_kin=800.0, frequency=162.5)
+    one = Foil("F", "C", 150.0)._energy_loss_sigma_MeV(ref)
+    assert Foil("F", "C", 600.0)._energy_loss_sigma_MeV(ref) == pytest.approx(2.0 * one, rel=1e-12)
+    assert Foil("F", "C", 0.0)._energy_loss_sigma_MeV(ref) == 0.0

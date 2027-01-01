@@ -131,7 +131,10 @@ def test_the_derivative_agrees_with_central_differences(n, d):
     a = _dx(d, grad=True)
     mine = torch.autograd.grad((symmetric(n, a) * w).sum(), a)[0]
     for axis in range(3):
-        h = 1e-6 * d[axis]
+        # The step: the difference's rounding grows as 1/h, its truncation as h^2.  Against autograd the difference is
+        # off by 1e-8 at 1e-4 of the cell width (the smallest), 1e-6 at 1e-3 and at 1e-6, 4e-5 at 1e-7; with 1e-6 this
+        # test sat at half its tolerance on some machines and beyond it on others.
+        h = 1e-4 * d[axis]
         up, down = list(d), list(d)
         up[axis] += h
         down[axis] -= h
