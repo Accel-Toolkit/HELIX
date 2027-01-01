@@ -384,3 +384,193 @@ def test_cancel_background_walks_stops_everything(qapp, rt):
     stray = _FakeWorker(); rt._COUPLED_PENDING[("stray",)] = stray
     rt.ResultsTab.cancel_background_walks(tab)
     assert fake.stopped and stray.stopped and not rt._COUPLED_PENDING
+
+
+def _pump_until(qapp, done, timeout_s=30.0):
+    """Pump the loop until done(); False when the time is up."""
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        qapp.processEvents()
+        if done():
+            return True
+        time.sleep(0.005)
+    return False
+
+
+def _held_and_lingering(rt):
+    """A worker class whose threads wait for gate before they walk, and
+    live on for a while after they have stored and announced their result
+    (on a loaded machine a thread's end can come that late)."""
+    gate = threading.Event()
+
+    class Held(rt._CoupledWalkWorker):
+        signal_is_out = False
+
+        def run(self):
+            gate.wait(30.0)
+            super().run()
+            self.signal_is_out = True
+            time.sleep(0.6)
+
+    return Held, gate
+
+
+def _count_starts(monkeypatch, worker_class) -> list:
+    """The workers of this class that are started, in order."""
+    started = []
+    start = worker_class.start
+
+    def counted(self, *args):
+        started.append(self)
+        return start(self, *args)
+
+    monkeypatch.setattr(worker_class, "start", counted)
+    return started
+
+
+def test_a_worker_that_finishes_between_a_popup_s_look_and_its_connection(qapp, rt, monkeypatch):
+    """The second popup looks into the memo and finds nothing; then the worker
+    stores and announces its result; then the popup goes on to join that
+    worker, whose thread is still alive.  Up to 1.28.1 it connected to a
+    signal that had gone out already and showed "computing" for ever (seen
+    once in 1,088 window tests on a loaded machine)."""
+    state, *_ = _state_with_run()
+    held, gate = _held_and_lingering(rt)
+    monkeypatch.setattr(rt, "_CoupledWalkWorker", held)
+    started = _count_starts(monkeypatch, held)
+    a, b = rt._TuneDepressionPopup(None, state), rt._PhaseAdvancePopup(None, state)
+    look = rt._coupled_lookup
+    forced = []
+
+    def late(key, results):
+        got = look(key, results)
+        w = rt._COUPLED_PENDING.get(key)
+        if w is not None and not gate.is_set():
+            assert got is None                    # the second popup has looked: nothing yet ...
+            gate.set()
+            t0 = time.time()
+            while not w.signal_is_out and time.time() - t0 < 30.0:
+                time.sleep(0.001)
+            assert w.signal_is_out and w.isRunning()      # ... and now the result is stored and announced
+            forced.append(w)
+        return got
+
+    monkeypatch.setattr(rt, "_coupled_lookup", late)
+    try:
+        a.show()
+        b.show()
+        assert _pump_until(qapp, lambda: forced)         # the popups ask from the event loop
+        _settle(qapp, a, 30.0)
+        _settle(qapp, b, 30.0)
+        assert len(started) == 1                         # its result is taken from the memo: no second calculation
+    finally:
+        gate.set()
+        a.close()
+        b.close()
+
+
+def test_a_worker_that_finishes_while_a_popup_is_connecting_to_it(qapp, rt, monkeypatch):
+    """The narrowest gap: the popup has found the worker still at work, and the worker stores and announces its
+    result before the popup's connection to its signal is made.  The popup looks at the worker once more after the
+    connection, and takes the result."""
+    state, *_ = _state_with_run()
+    held, gate = _held_and_lingering(rt)
+    monkeypatch.setattr(rt, "_CoupledWalkWorker", held)
+    started = _count_starts(monkeypatch, held)
+    a, b = rt._TuneDepressionPopup(None, state), rt._PhaseAdvancePopup(None, state)
+    can_join = rt._CoupledWalkMixin._coupled_can_join
+    forced = []
+
+    def slow_to_connect(self, w, results):
+        worth = can_join(self, w, results)
+        if worth and not gate.is_set():                  # found at work ...
+            gate.set()
+            t0 = time.time()
+            while not w.signal_is_out and time.time() - t0 < 30.0:
+                time.sleep(0.001)
+            assert w.signal_is_out and w.isRunning()     # ... and finished before the connection
+            forced.append(w)
+        return worth
+
+    monkeypatch.setattr(rt._CoupledWalkMixin, "_coupled_can_join", slow_to_connect)
+    try:
+        a.show()
+        b.show()
+        assert _pump_until(qapp, lambda: forced)
+        _settle(qapp, a, 30.0)
+        _settle(qapp, b, 30.0)
+        assert len(started) == 1
+    finally:
+        gate.set()
+        a.close()
+        b.close()
+
+
+def test_a_walk_that_fails_between_a_popup_s_look_and_its_connection(qapp, rt, monkeypatch):
+    """The same gap, and the walk fails in it: the second popup finds the worker announced and the failure in the
+    memo.  It shows the failure, and nothing is pending for it any more (no signal will come for it)."""
+    state, *_ = _state_with_run()
+
+    def boom(*a, **k):
+        raise ValueError("synthetic walk failure")
+
+    monkeypatch.setattr(pa, "coupled_phase_advance_per_cell", boom)
+    held, gate = _held_and_lingering(rt)
+    monkeypatch.setattr(rt, "_CoupledWalkWorker", held)
+    started = _count_starts(monkeypatch, held)
+    a, b = rt._TuneDepressionPopup(None, state), rt._PhaseAdvancePopup(None, state)
+    look = rt._coupled_lookup
+    forced = []
+
+    def late(key, results):
+        w = rt._COUPLED_PENDING.get(key)
+        if w is not None and not gate.is_set():
+            assert key not in rt._COUPLED_FAILED         # the second popup looks: nothing yet ...
+            gate.set()
+            t0 = time.time()
+            while not w.signal_is_out and time.time() - t0 < 30.0:
+                time.sleep(0.001)
+            assert w.signal_is_out and w.isRunning()     # ... and now the walk has failed and said so
+            forced.append(w)
+            return None
+        return look(key, results)
+
+    monkeypatch.setattr(rt, "_coupled_lookup", late)
+    try:
+        a.show()
+        b.show()
+        assert _pump_until(qapp, lambda: forced)
+        _settle(qapp, a, 30.0)
+        _settle(qapp, b, 30.0)
+        assert len(started) == 1
+        assert b._coupled_pending_key is None and a._coupled_pending_key is None
+    finally:
+        gate.set()
+        a.close()
+        b.close()
+
+
+def test_a_popup_woken_by_a_worker_that_computed_less_than_it_needs(qapp, rt, monkeypatch):
+    """The phase-advance popup starts a worker for the bare tunes only; the
+    tune-depression popup, which needs the depressed ones too, joins it.  When
+    the worker has announced the bare tunes its thread is still alive: up to
+    1.28.1 the popup joined it once more and waited for ever.  Now it starts a
+    worker for what is missing."""
+    state, *_ = _state_with_run()
+    held, gate = _held_and_lingering(rt)
+    monkeypatch.setattr(rt, "_CoupledWalkWorker", held)
+    started = _count_starts(monkeypatch, held)
+    a, b = rt._PhaseAdvancePopup(None, state), rt._TuneDepressionPopup(None, state)
+    try:
+        a.show()
+        b.show()
+        assert _pump_until(qapp, lambda: started and getattr(b, "_coupled_worker", None) is started[0])
+        assert len(started) == 1 and started[0]._args[3] is None     # one worker, for the bare tunes: both wait for it
+        gate.set()
+        _settle(qapp, a, 30.0)
+        _settle(qapp, b, 30.0)
+        assert len(started) == 2 and started[1]._args[3] is not None and started[1]._args[4] is not None
+    finally:
+        gate.set()
+        a.close()
+        b.close()

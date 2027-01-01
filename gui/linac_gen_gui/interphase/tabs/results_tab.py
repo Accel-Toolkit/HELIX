@@ -3329,6 +3329,11 @@ class _CoupledWalkWorker(
         self._gen = gen
         self._waiters: set = set()
         self._stop_event = threading.Event()
+        # True from the moment before its one signal goes out (the result
+        # or the failure is in the memo by then).  The thread lives a
+        # little longer; a popup that connected now would wait for a
+        # signal that is gone (_CoupledWalkMixin._coupled_can_join).
+        self._announced = False
 
     def request_stop(self) -> None:
         self._stop_event.set()
@@ -3355,12 +3360,14 @@ class _CoupledWalkWorker(
                 bpc = coupled_beam_phase_advance_per_cell_via_M(
                     lattice, ref, period, results, should_stop=self._stopping)
                 _coupled_store(self._key, cpc, bpc, results, self._gen)
+            self._announced = True
             self.finished_signal.emit(self._key, self._gen)
         except OperationCancelled:
             return          # a partial walk must never reach the memo
         except Exception as exc:                              # noqa: BLE001
             if self._gen == _COUPLED_GEN[0]:
                 _COUPLED_FAILED[self._key] = str(exc)
+            self._announced = True
             self.failed_signal.emit(self._key, str(exc), self._gen)
         finally:
             _WALK_LOCK.release()
@@ -3376,8 +3383,10 @@ class _CoupledWalkMixin:
 
     def _coupled_can_join(self, w, results) -> bool:
         """A registry worker is worth waiting on only if it is alive, not
-        stopping, of the current generation, and computing what we need."""
-        if not w.isRunning() or w._stopping() or w._gen != _COUPLED_GEN[0]:
+        stopping, of the current generation, still at work (its one signal
+        has not gone out), and computing what we need."""
+        if (not w.isRunning() or w._stopping() or w._gen != _COUPLED_GEN[0]
+                or w._announced):
             return False
         theirs = w._args[3]
         return results is None or theirs is None or theirs is results
@@ -3415,8 +3424,29 @@ class _CoupledWalkMixin:
                 w.failed_signal.connect(self._on_coupled_failed)
                 self._coupled_worker = w
             w._waiters.add(id(self))
-            return None
-        if w is not None and not w.isRunning():
+            if not w._announced:
+                return None
+            # it announced its result while we were joining: the signal may
+            # have gone out before our connection was made, and would then
+            # never come.  Its result is in the memo: look again.
+        if w is not None and w._announced:
+            # The worker is done, though its thread may still be alive: the
+            # memo has what it computed (a look into it before the worker
+            # finished found nothing).  A walk that failed is raised here as
+            # above, and then nothing is pending: no signal will come for it.
+            try:
+                got = _coupled_lookup(key, results)
+            except RuntimeError:
+                self._coupled_pending_key = None
+                raise
+            if got is not None:
+                self._coupled_pending_key = None
+                return got
+            # it computed less than we need (the bare tunes, and we need
+            # the depressed ones too): a worker of our own for the rest
+            w._waiters.discard(id(self))
+            _coupled_deregister(key, w)
+        elif w is not None and not w.isRunning():
             _coupled_deregister(key, w)     # finished; its result is memoised or failed
         entry = _COUPLED_PER_CELL.get(key)
         w = _CoupledWalkWorker(lattice, ref.copy(), period, key, results,

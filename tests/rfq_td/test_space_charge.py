@@ -117,9 +117,44 @@ def test_cached_spectra_are_guarded_and_solves_repeat_bitwise():
     (G, _ks), = sc._cache.values()
     assert G.base is not None and G.base.ndim == 1
     assert G.base.size == G.size + 2
+    # in the spectrum's own memory order: the product needs no copy buffer
+    # (with numpy's order of the two transverse axes 1 run in 10 differed)
+    assert G.flags.c_contiguous
     churn = []
     for i in range(60):
         churn = [np.empty(G.shape, complex) for _ in range(i % 4)]
         again = sc.field(x, y, z, np.full(n, beta))
         assert all(np.array_equal(a, b) for a, b in zip(first, again))
     del churn
+
+
+def test_the_spectral_product_repeats_wherever_the_arrays_lie():
+    """The product of the charge spectrum with the kept Green's function,
+    taken again and again while arrays of all sizes come and go, gives the
+    same bits every time.  A guard only: with the Green's function in the
+    memory order numpy's rfft2 returns, 1 product in 20 rounded differently
+    in a search of a minute, but a run as short as this one seldom meets
+    the place in memory that does it.  What rules the error out is the
+    memory order itself, asserted in the test above."""
+    from scipy import fft as sfft
+    rng = np.random.default_rng(5)
+    n, beta = 20_000, 0.03
+    P = beta * LAM
+    sc = PeriodicTrainSpaceCharge(Q_PERIOD / n, LAM, nx=64, extent=5.0)
+    sc.field(rng.normal(0, 1.0, n), rng.normal(0, 1.0, n),
+             rng.normal(0, 0.1 * P, n), np.full(n, beta))
+    (G, _ks), = sc._cache.values()
+    pad = np.zeros((2,) + G.shape[:1] + (2 * (G.shape[2] - 1),) * 2)
+    pad[:, :, :64, :64] = rng.normal(size=(2, G.shape[0], 64, 64))
+    spec = sfft.rfft2(pad, axes=(2, 3), workers=1)
+    assert spec.shape[1:] == G.shape
+    usual = spec.copy()
+    np.multiply(usual, G[None], out=usual)
+    usual = usual.tobytes()
+    junk = []
+    for _ in range(1000):
+        s = sfft.rfft2(pad, axes=(2, 3), workers=1)
+        np.multiply(s, G[None], out=s)
+        assert s.tobytes() == usual
+        junk.append(np.empty(int(rng.integers(1, 40000))))
+        junk = junk[-int(rng.integers(1, 60)):]

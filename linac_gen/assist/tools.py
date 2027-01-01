@@ -1483,6 +1483,9 @@ def _tool_sc_config(params: dict, ctx=None, *, current: float = 0.0,
     summary = {"source": source, "method": methods.effective_method(cfg),
                "grid": int(cfg.nx),
                "grid_extent_sigma": float(cfg.grid_extent),
+               # (the point-charge Green function has one build, whatever the setting says)
+               "green_build": (str(getattr(cfg, "green_build", None) or "exact")
+                               if getattr(cfg, "green_kind", "igf") == "igf" else "exact"),
                "dc_kernel": str(cfg.dc_kernel),
                "csr": bool(cfg.csr_enabled)}
     return cfg, summary, warns

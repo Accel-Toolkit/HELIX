@@ -26,7 +26,7 @@ selftest`) compares the code against an independent reference:
 | exit energy | 23.7196 MeV after the gaps; the envelope solver reports 1.047 keV less because it decelerates the reference by the foil's mean loss | kinematics + the MIP loss constant |
 | solenoid OFF | ΔW = 0 exactly | a solenoid carries no RF |
 | top single-cavity fault, k = 1 neighbours of `GAP_004` | `GAP_004`; `GAP_003`, `GAP_002` | deck design |
-| foil | mean loss 1.047 keV, Highland θ_rms 0.626 mrad at 23.7 MeV | PDG constants |
+| foil | mean loss 1.047 keV, Highland θ_rms 0.751 mrad at 23.7 MeV | PDG constants |
 | availability | 100/101, its square, 1 − (1/101)², 3a² − 2a³ | closed forms |
 | orbit correction | planted solenoid offsets +0.20/−0.15/+0.10 mm; expect `converged`, residual < 1 % of the initial rms, 100 % transmission | one-to-one pairing on three BPMs |
 

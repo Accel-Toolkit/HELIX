@@ -103,7 +103,10 @@ naming the offending variable / constraint / element.
   [Differentiable PIC](../05_space_charge/06_differentiable.md#the-greens-function-exact-or-mirrored));
   settings you pass keep the build they name (the window passes the
   Numerics tab's, the command line's `--mp-grid` and `--mp-extent`
-  keep the mirrored one).  Kicks the step
+  keep the mirrored one), and the result says which build ran
+  (`MatchResult.sc_green_build`).  A configuration that keeps one field
+  solve for several kicks (`reuse_every` above 1) is matched with a
+  solve at every kick, with a warning, like a fixed grid.  Kicks the step
   tracker does not have are refused, with the element's name, and
   not left out of the model: a misaligned element, space-charge
   compensation (`SPACE_CHARGE_COMP`), a quadrupole with higher

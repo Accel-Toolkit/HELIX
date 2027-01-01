@@ -39,6 +39,30 @@ orbit corrections and compensations run native.  The
 campaign records the choice in `surrogates.json` (and `summary.json`); a resume
 with another choice stops with exit code 2, and `--force` starts over.
 
+A job folder holds the input below `lattice/`: the deck or the project file,
+a project's deck, and the TraceWin options file of a deck given by itself (as
+the deck's `.ini`, whatever its name was).  `export --bundle-fields` adds the
+files the lattice is read from: every field map (each map of a group of
+superposed maps too) with its aperture and compensation tables, the vane file
+of an `RFQ_GEOM` card, and the beam's distribution file where the project file
+names it by a relative path.
+
+The copies are the originals byte for byte, so each file lies at the same
+place relative to the input as in your folders: next to the deck, or where a
+relative `FIELD_MAP_PATH` points.  Where a name climbs above the input's
+folder, the job keeps those folders: a deck `site/area/line/line.dat` with
+`FIELD_MAP_PATH ../../Fields` becomes `lattice/area/line/line.dat` beside
+`lattice/Fields/`.  A job made this way runs on a machine that has nothing
+but the job folder (and the surrogates' folders, if the campaign uses them).
+
+What cannot be taken along is a file that the input names by an absolute
+path: the copied input looks for it at that one place.  That holds for a map
+or a vane file in the deck, for a beam file, and for a project that names its
+deck so (then the deck's own files too).  The export warns, and the job's
+`README.txt` lists these files.  (Up to 1.28.1 the option copied no field
+file, and a project's deck path that climbs two folders was written outside
+the job folder.)
+
 Exit codes: 0 success / self-test PASS, 1 execution failure / self-test FAIL,
 2 bad input.
 

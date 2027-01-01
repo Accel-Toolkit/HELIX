@@ -30,6 +30,9 @@ def hwr_lattice():
     that share the FMAP_* name prefix — the exact ambiguity the kind
     gate exists for."""
     from linac_gen.io.tracewin_parser import parse_tracewin
+    # the deck reads its cavities and solenoids from Fields/: without the maps the lattice has
+    # neither, and the five tests that use it failed instead of skipping
+    require("examples/pipii/mebt+hwr/mebt+hwr.dat", "Fields")
     lat, _ = parse_tracewin("examples/pipii/mebt+hwr/mebt+hwr.dat")
     return lat
 

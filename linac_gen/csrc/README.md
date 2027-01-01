@@ -1,4 +1,4 @@
-# C++ kernels (`_pic_kernels`, `_fieldmap_kernels`, `_tsc_kernels`, `_slice_map_kernels`)
+# C++ kernels (`_pic_kernels`, `_fieldmap_kernels`, `_tsc_kernels`, `_rfq_td_kernels`, `_slice_map_kernels`)
 
 Compiled artifacts (`linac_gen/_*.so`) are NOT tracked in git — build them
 locally. Python falls back to the pure-Python paths automatically when a

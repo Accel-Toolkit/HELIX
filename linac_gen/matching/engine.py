@@ -108,6 +108,13 @@ class MatchResult:
     # improvement over the unmatched lattice.  None if the engine did
     # not run a baseline (e.g. cancellation before first eval).
     baseline_cost: Optional[float] = None
+    # How the space-charge model that the match ran with built its Green's
+    # function ("exact" or "symmetric"), where the matcher knows it: the
+    # gradient algorithm's own particle model, and a multiparticle cost
+    # that was given its configuration (``mp_sc_config``).  None otherwise
+    # (no space charge, a beam without current, the envelope cost, the
+    # multiparticle cost with its own default).
+    sc_green_build: Optional[str] = None
 
     @property
     def z_penalty_infeasible(self) -> bool:
@@ -1611,6 +1618,7 @@ def _match(lattice, beam_cfg: BeamConfig, *,
                     use_gpu="cpu", grid_mode="adaptive",
                     green_build="symmetric",
                 )
+            _grad_build = _green_build_of(sc_cfg, beam_cfg)
             _bunch = 1500 if _mp_default else mp_n_particles
             r_torch = build_torch_residual_sc(
                 lattice, beam_cfg, grad_ref, variables, constraints,
@@ -1701,6 +1709,7 @@ def _match(lattice, beam_cfg: BeamConfig, *,
                 variables=variables, constraints=constraints,
                 per_constraint_residuals={},
                 baseline_cost=baseline_cost,
+                sc_green_build=_grad_build,
             )
 
     # Re-evaluate at the optimiser's solution: leaves the lattice in the
@@ -1722,7 +1731,23 @@ def _match(lattice, beam_cfg: BeamConfig, *,
         baseline_cost=baseline_cost,
         variables=variables, constraints=constraints,
         per_constraint_residuals=per,
+        sc_green_build=(_green_build_of(mp_sc_config, beam_cfg)
+                        if (cost_solver == "mp" and space_charge and mp_sc_config is not None)
+                        else None),
     )
+
+
+def _green_build_of(sc_cfg, beam_cfg=None):
+    """The build of the Green's function that a space-charge configuration
+    runs with, by name: its ``green_build`` for the integrated Green function,
+    and "exact" for the point-charge one, which has one build whatever the
+    setting says.  None for a beam without current: no Green's function is
+    built then."""
+    if beam_cfg is not None and float(getattr(beam_cfg, "current", 0.0) or 0.0) == 0.0:
+        return None
+    if getattr(sc_cfg, "green_kind", "igf") != "igf":
+        return "exact"
+    return str(getattr(sc_cfg, "green_build", None) or "exact")
 
 
 def _leaves_range(surr, v) -> bool:

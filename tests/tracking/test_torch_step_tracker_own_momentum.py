@@ -161,7 +161,9 @@ def test_a_variable_that_stands_at_zero_is_the_trackers_drift(requires_grad, sc)
 @pytest.mark.parametrize("field", [9.99e-13, -5e-13])
 def test_a_field_below_the_threshold_handed_in_as_a_variable_is_the_drift(field):
     """The Tracker takes a solenoid below 1e-12 T as a drift.  As a variable such a field keeps its derivative, and
-    the particles are the drift's exactly."""
+    the particles are the drift's: to the bit on macOS, and within a unit in the last place on Linux, where torch
+    and numpy round the phase of a few particles differently (2 of 200 here; the test asked for equal bits up to
+    1.28.1 and failed there)."""
     from linac_gen.elements.solenoid import Solenoid
     lat = C._line(Drift("D1", 100.0), Solenoid("S0", 150.0, field=0.0), Drift("D2", 100.0))
     knob = torch.tensor(field, dtype=torch.float64, requires_grad=True)
@@ -170,7 +172,7 @@ def test_a_field_below_the_threshold_handed_in_as_a_variable_is_the_drift(field)
     beam = C.bunch(current=0.0)
     with momentum.setting(True):
         Simulation(lat, beam).run()
-    assert np.array_equal(got.detach().numpy(), beam.particles)
+    np.testing.assert_array_max_ulp(got.detach().numpy(), beam.particles, maxulp=2)
     assert float(torch.autograd.grad((got[:, 0] * got[:, 3]).mean(), knob)[0]) != 0.0
 
 

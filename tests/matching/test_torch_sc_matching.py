@@ -192,6 +192,37 @@ def test_a_fixed_grid_gets_the_adaptive_only_warning():
     assert float(r(x)[0]) == float(adaptive(x)[0])             # the same model in both
 
 
+def test_a_solve_kept_for_several_kicks_gets_the_warning_too():
+    """With ``reuse_every`` above 1 the Tracker keeps one field solve for several kicks.  The matcher's kick solves
+    at every kick: a configuration that asks for the reuse is matched in that model all the same, and says so, like a
+    fixed grid.  Called from a script it said nothing up to 1.28.1."""
+    import warnings
+
+    from linac_gen.pic.torch.solver import AdaptiveOnlyBackendWarning
+    kept = SpaceChargeConfig(nx=32, ny=32, nz=32, grid_extent=4.0, use_gpu="cpu", grid_mode="adaptive",
+                             green_build="symmetric", reuse_every=3)
+    with pytest.warns(AdaptiveOnlyBackendWarning, match="reuse_every=3"):
+        r = _residual_with(kept)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", AdaptiveOnlyBackendWarning)
+        every = _residual_with(_SC)
+    x = torch.tensor([_TRUE_GRADIENT], dtype=torch.float64)
+    assert float(r(x)[0]) == float(every(x)[0])                # the same model in both
+
+
+def test_a_continuous_beam_is_refused_by_the_residual_itself():
+    """The matcher's bunch is a bunch: it has no space charge of a continuous beam.  ``match`` refuses such a beam
+    for the gradient algorithm; the residual, built by a script, now does too (it tracked it as a bunch)."""
+    lat = _fodo(quad_gradient=_TRUE_GRADIENT, set_size_x_mm=1.0)
+    bcfg = _bcfg()
+    bcfg.continuous = True
+    variables = collect_variables(lat, bcfg)
+    col, ncol = _link_group_index(variables)
+    ref = create_beam(_bcfg(), seed=42).ref
+    with pytest.raises(ValueError, match="continuous"):
+        build_torch_residual_sc(lat, bcfg, ref, variables, collect_constraints(lat), col, ncol, sc_cfg=_SC)
+
+
 def test_a_grid_card_the_step_tracker_does_not_follow_is_refused():
     """A HELIX_SC_GRID card changes the Tracker's space-charge grid from its place on; the step tracker keeps one
     grid.  The match is refused unless the configuration tells the Tracker to ignore the card too."""
@@ -227,6 +258,37 @@ def test_gradient_sc_recovers_known_quad():
     assert result.success, f"matching failed: cost={result.cost:.3e}"
     assert result.x_final[0] == pytest.approx(_TRUE_GRADIENT, abs=3e-3)
     assert result.cost < 1e-9
+
+
+def test_the_result_names_the_green_function_build_of_its_model():
+    """A match through space charge says how its model built the Green's function: the gradient algorithm's own
+    default (symmetric, from 1.28.0), the build of a configuration that is handed in, and nothing without space
+    charge.  Up to 1.28.1 the result did not say."""
+    def result(**options):
+        lat = _fodo(quad_gradient=_TRUE_GRADIENT + 0.01, set_size_x_mm=_sigma_x_at(_TRUE_GRADIENT))
+        return match(lat, _bcfg(), algorithm="gradient", max_iter=2, **options)
+    assert result(space_charge=True).sc_green_build == "symmetric"
+    exact = SpaceChargeConfig(nx=32, ny=32, nz=32, grid_extent=4.0, use_gpu="cpu", grid_mode="adaptive",
+                              green_build="exact")
+    assert result(space_charge=True, mp_sc_config=exact).sc_green_build == "exact"
+    assert result(space_charge=False).sc_green_build is None
+    # without current no Green's function is built at all: no name
+    lat = _fodo(quad_gradient=_TRUE_GRADIENT + 0.01, set_size_x_mm=_sigma_x_at(_TRUE_GRADIENT))
+    still = _bcfg()
+    still.current = 0.0
+    assert match(lat, still, algorithm="gradient", max_iter=2, space_charge=True).sc_green_build is None
+    # the point-charge Green function has one build, whatever the setting says
+    point = SpaceChargeConfig(nx=32, ny=32, nz=32, grid_extent=4.0, use_gpu="cpu", grid_mode="adaptive",
+                              green_kind="point", green_build="symmetric")
+    assert result(space_charge=True, mp_sc_config=point).sc_green_build == "exact"
+    # another algorithm: the multiparticle cost with a configuration handed in says its build; the envelope cost,
+    # which does not use that configuration, says nothing
+    def other(**options):
+        lat = _fodo(quad_gradient=_TRUE_GRADIENT + 0.01, set_size_x_mm=_sigma_x_at(_TRUE_GRADIENT))
+        return match(lat, _bcfg(), algorithm="least_squares", max_iter=2, space_charge=True, mp_sc_config=exact,
+                     **options)
+    assert other(cost_solver="mp", mp_n_particles=200).sc_green_build == "exact"
+    assert other(cost_solver="envelope").sc_green_build is None
 
 
 # ----------------------------------------------------------------------------------------------------------------------

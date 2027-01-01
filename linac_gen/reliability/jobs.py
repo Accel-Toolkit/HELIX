@@ -2,8 +2,12 @@
 
 ``export_job`` writes ``job.json`` (the spec, both hashes, the expected
 items), the manifests, pins, circuits, draws and a copy of the deck at
-the same relative depth (``--bundle-fields`` also copies the field-map
-files).  ``reliability run <job dir>`` on the remote executes the pending
+the same relative depth (``--bundle-fields`` also copies the files the
+lattice is read from besides its deck -- field maps with their aperture
+and compensation tables, an RFQ's vane file, the beam's distribution file
+-- to the places where the copied deck and project look for them; the
+folders above the input that a relative name reaches go into the job too).
+``reliability run <job dir>`` on the remote executes the pending
 items with resume.  ``import_results`` checks both hashes and every
 item's status / results file before copying into the campaign, never
 overwrites an ``ok`` item, and writes ``import.json``.
@@ -14,9 +18,12 @@ and an import refuses runs that were made otherwise than the campaign's.
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import shutil
 import time
+import warnings
 from pathlib import Path
 
 from linac_gen.reliability.spec import spec_sha256
@@ -48,34 +55,165 @@ def surrogate_words(choice) -> str:
     return f"with the surrogates of {','.join(choice.get('surrogates') or ())}"
 
 
-def _relative_lattice_layout(campaign, job_dir: Path, bundle_fields: bool) -> str:
-    """Copy the deck (and its .lgproj) into the job at ``lattice/<name>``,
-    keeping a project's relative deck path so its bytes — and the digest —
-    are unchanged; return the job-relative input path."""
-    src = campaign.input_path
-    dst_dir = job_dir / "lattice"
-    dst_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst_dir / src.name)
-    if src.suffix == ".lgproj":
+def lattice_files(lattice, *, how: bool = False) -> list:
+    """The files a lattice is read from besides its deck, as absolute paths,
+    each once, in the lattice's order: for every field map -- also each map
+    of a group of superposed maps -- the files that carry the map's name
+    (its field components, its aperture table ``.ouv`` and its compensation
+    table ``.scc`` where they exist), and the vane file of an ``RFQ_GEOM``
+    card.  A deck may name a map with one of its endings (``quad.bsx``): the
+    reader takes the name without it, and so does this list.  ``how``: pairs
+    ``(path, fixed)`` instead, ``fixed`` true for a file that the deck names
+    by an absolute path (the parser's ``lattice.absolute_files``): a copy of
+    the deck elsewhere looks for it at that one place."""
+    from linac_gen.io.tracewin_fieldmap_reader import _KNOWN_SUFFIXES, _strip_known_suffix
+    fixed_names = {os.path.abspath(str(p)) for p in getattr(lattice, "absolute_files", None) or ()}
+    found, seen = [], set()
+
+    def take(path, fixed: bool) -> None:
+        path = os.path.abspath(str(path))
+        if path not in seen and os.path.isfile(path):
+            seen.add(path)
+            found.append((Path(path), fixed))
+
+    def of(element) -> None:
+        named = getattr(element, "field_file", None)
+        if named:
+            fixed = os.path.abspath(str(named)) in fixed_names
+            take(named, fixed)                     # a file of its own (a table with another ending)
+            prefix = _strip_known_suffix(str(named))
+            for suffix in (*_KNOWN_SUFFIXES, ".scc"):
+                take(prefix + suffix, fixed)
+        for _z, child in getattr(element, "children", None) or ():
+            of(child)
+
+    for element in lattice.elements:
+        of(element)
+    vanes = getattr(lattice, "rfq_geom_file", None)
+    if vanes:
+        take(vanes, os.path.abspath(str(vanes)) in fixed_names)
+    return found if how else [f for f, _fixed in found]
+
+
+def _climbs(rel: str) -> int:
+    """How many folders a relative path goes up before it goes down."""
+    n = 0
+    for part in Path(rel).parts:
+        if part != "..":
+            break
+        n += 1
+    return n
+
+
+def _relative_lattice_layout(campaign, job_dir: Path, bundle_fields: bool) -> tuple:
+    """Copy the campaign's input into the job below ``lattice/``: the deck or
+    the project file, a project's deck, and the TraceWin options file of a
+    deck given by itself.  The copies are byte for byte the originals (the
+    digest is of the deck), so every file has to lie where the unchanged
+    input looks for it: at the same place RELATIVE to the input as here.
+
+    ``bundle_fields``: also the files of :func:`lattice_files`, which the
+    deck names relative to its own folder (next to it, or where a relative
+    ``FIELD_MAP_PATH`` points), and the beam's distribution file where a
+    project names it by a relative path.
+
+    Where a name climbs above the input's folder (a deck two folders below
+    the project file's ``../../decks``, maps in ``../../Fields``), the input
+    goes as many folders below ``lattice/`` as the highest climb, under the
+    names those folders have here, so that every place lies inside
+    ``lattice/``.  Without a climb the input is ``lattice/<name>``, as it
+    always was.
+
+    Not taken along, because the copied input would not look in the job: a
+    file that the deck names by an absolute path; a beam file that is named
+    absolutely or given outside the project file; everything, where a project
+    names its deck by an absolute path (or the deck is not beside the project
+    file).  These are returned and reported.
+
+    Returns ``(the job-relative input path, the lattice's files and beam file
+    that were copied, what could not be taken along, whether the options file
+    went along as the deck's sibling)``.
+
+    Up to 1.28.1 the field files were looked for under attributes that no
+    element has (``field_path``, ``field_data.path``), so none was copied;
+    and a project's deck path that climbs two folders was written outside the
+    job folder."""
+    src = Path(campaign.input_path)
+    top = Path(os.path.abspath(job_dir)) / "lattice"
+    here = Path(os.path.abspath(src.parent))       # the input's folder: every place is relative to it
+    wanted = []                                    # (file, its path relative to the input's folder, is it one of the lattice's)
+    left = []
+    deck_rel = src.name                            # where the deck is, seen from the input's folder
+    base = here                                    # where the deck's relative names start, as the loader has it
+    beam_named = None
+    sibling_ini = False
+    if src.suffix.lower() == ".lgproj":
+        deck_rel, base, named = None, None, ""
         try:
             doc = json.loads(src.read_text(encoding="utf-8"))
-            rel = Path(doc.get("lattice_path", ""))
-            deck = src.parent / rel
-            if deck.is_file():
-                target = dst_dir / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(deck, target)
+            named = str(doc.get("lattice_path", "") or "")
+            beam_named = (doc.get("beam") or {}).get("distribution_file")
         except (OSError, json.JSONDecodeError):
             pass
+        if named and not os.path.isabs(named) and (src.parent / named).is_file():
+            deck_rel = os.path.normpath(named)
+            wanted.append((src.parent / named, deck_rel, False))
+            base = (src.parent / named).resolve().parent       # the project loader resolves the deck's path
+        elif named:
+            # named absolutely, or found from the working folder only: the copy of the project
+            # file names the same place, and that is where its deck and the deck's files are read
+            left.append(Path(named) if os.path.isabs(named) else Path(os.path.abspath(named)))
+    else:
+        ini = getattr(getattr(campaign, "spec", None), "tracewin_ini", None)
+        if ini:
+            try:
+                from linac_gen.io.tracewin_ini import resolve_tracewin_ini
+                found = resolve_tracewin_ini(str(src), ini)
+            except (ValueError, OSError):
+                found = None
+            if found is not None:                  # as the deck's sibling, whatever its name here
+                wanted.append((Path(found), str(Path(src.name).with_suffix(".ini")), False))
+                sibling_ini = True
     if bundle_fields:
-        lat, _c, _v = campaign._load()
-        for el in lat.elements:
-            fp = getattr(el, "field_path", None) or getattr(getattr(el, "field_data", None), "path", None)
-            if fp and Path(fp).is_file():
-                target = dst_dir / Path(fp).name
-                if not target.exists():
-                    shutil.copy2(fp, target)
-    return f"lattice/{src.name}"
+        lat, cfg, _v = campaign._load()
+        for f, fixed in lattice_files(lat, how=True):
+            rel = None
+            if deck_rel is not None and not fixed:
+                try:                               # as the deck spells it: the parser joins the name to the deck's folder
+                    rel = os.path.normpath(os.path.join(os.path.dirname(deck_rel),
+                                                        os.path.relpath(f, os.path.abspath(base))))
+                except ValueError:                 # another drive
+                    rel = None
+            if rel is None:
+                left.append(f)
+            else:
+                wanted.append((f, rel, True))
+        beam_file = getattr(cfg, "distribution_file", None)
+        if beam_file and Path(beam_file).is_file():
+            beam_file = Path(os.path.abspath(str(beam_file)))
+            named_here = (src.parent / str(beam_named)) if beam_named and not os.path.isabs(str(beam_named)) else None
+            if named_here is not None and named_here.is_file() and named_here.resolve() == beam_file.resolve():
+                wanted.append((named_here, os.path.normpath(str(beam_named)), True))
+            else:                                  # an absolute name, or a file given outside the project file
+                left.append(beam_file)
+    # the folders above the input that a relative name reaches go into the job with it
+    depth = len(here.parts) - 1
+    fits = [w for w in wanted if _climbs(w[1]) <= depth]
+    left += [w[0] for w in wanted if _climbs(w[1]) > depth]
+    above = max([_climbs(rel) for _f, rel, _is in fits], default=0)
+    under = top.joinpath(*here.parts[len(here.parts) - above:]) if above else top
+    under.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, under / src.name)
+    copied = []
+    for f, rel, of_the_lattice in fits:
+        place = Path(os.path.normpath(os.path.join(under, rel)))
+        place.relative_to(top)                     # (inside lattice/ by construction)
+        place.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(shutil.SameFileError):
+            shutil.copy2(f, place)                 # always anew: a copy cut short by an interrupted export must not stay
+        if of_the_lattice:
+            copied.append(place)
+    return (under / src.name).relative_to(top.parent).as_posix(), copied, left, sibling_ini
 
 
 def export_job(campaign, job_dir, *, legs=None, bundle_fields: bool = False) -> Path:
@@ -87,7 +225,12 @@ def export_job(campaign, job_dir, *, legs=None, bundle_fields: bool = False) -> 
     legs = list(plan)
     expected = [{"id": it["id"], "leg": it["leg"], "kind": it.get("kind", "point")}
                 for items in plan.values() for it in items]
-    rel = _relative_lattice_layout(campaign, job_dir, bundle_fields)
+    rel, bundled, left_out, sibling_ini = _relative_lattice_layout(campaign, job_dir, bundle_fields)
+    if left_out:
+        warnings.warn(
+            f"{len(left_out)} file(s) of the input are not in the job {job_dir.name}, because the input names them "
+            f"by an absolute path ({', '.join(str(f) for f in left_out[:3])}"
+            f"{', ...' if len(left_out) > 3 else ''}). The compute machine needs them at the same path.", stacklevel=2)
     # completed items of the exported legs travel with the job, so the
     # remote resumes instead of re-running them
     for items in plan.values():
@@ -122,6 +265,8 @@ def export_job(campaign, job_dir, *, legs=None, bundle_fields: bool = False) -> 
     # created would change the stored hash and the remote would refuse it
     doc = json.loads((campaign.dir / "campaign.json").read_text(encoding="utf-8"))
     doc["input"] = rel
+    if sibling_ini:
+        doc["tracewin_ini"] = "auto"               # the options file went along as the deck's sibling
     doc["circuits"] = None
     # availability.blocks stays as written (it is part of the identity); the
     # remote reads the pinned copy above first and never needs that path
@@ -140,9 +285,18 @@ def export_job(campaign, job_dir, *, legs=None, bundle_fields: bool = False) -> 
         with_them = f" --surrogates {','.join(choice.get('surrogates') or ('auto',))}"
         needed = ("The campaign's runs use surrogates, so the job's have to: --surrogates names their folders, which\n"
                   "the compute machine needs as they are here.  Runs made without them are not imported.\n\n")
+    files = ""
+    if bundle_fields:
+        files = (f"Files of the lattice in this folder (field maps and their tables, RFQ and beam files): "
+                 f"{len(bundled)}, at the places where the deck looks for them.\n")
+    if left_out:
+        files += ("NOT in this folder, because the input names them by an absolute path; the compute machine needs\n"
+                  "them at the same path:\n" + "".join(f"    {f}\n" for f in left_out))
+    if files:
+        files += "\n"
     (job_dir / "README.txt").write_text(
         "HELIX reliability job\n\n"
-        f"Legs: {legs_opt}\n\n"
+        f"Legs: {legs_opt}\n\n{files}"
         f"Run on the compute machine (resume-by-default; the legs above are the default):\n"
         f"    PYTHONPATH=.:gui python -m linac_gen reliability run {job_dir.name} --legs {legs_opt} --parallel N"
         f"{with_them}\n\n{needed}"

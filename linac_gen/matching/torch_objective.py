@@ -361,13 +361,18 @@ def build_torch_residual_sc(lattice, beam_cfg, ref, variables, constraints,
         the configuration would apply, and if an element compensates
         space charge: the step tracker has none of these.
 
+        Also for a beam that is flagged continuous: the matcher's bunch is
+        a bunch and has no space charge of a continuous beam (``match``
+        refuses such a beam for the gradient algorithm before it gets here).
+
     Warns
     -----
     AdaptiveOnlyBackendWarning
         If ``sc_cfg`` asks for a fixed grid: the torch kick re-fits its
-        grid to the beam at every kick.  Nor does it have the reuse of a
-        solve (``reuse_every``), bunch-train images or CSR; the bunch is
-        the matcher's own (a Gaussian sample of the input beam matrix,
+        grid to the beam at every kick.  If it asks to keep a solve for
+        several kicks (``reuse_every`` above 1): the torch kick solves at
+        every kick.  Nor does it have bunch-train images or CSR; the bunch
+        is the matcher's own (a Gaussian sample of the input beam matrix,
         about the axis), without losses at apertures.
     """
     import warnings
@@ -387,6 +392,17 @@ def build_torch_residual_sc(lattice, beam_cfg, ref, variables, constraints,
             "model than a multiparticle run with the fixed grid.  Set grid_mode='adaptive' to match the model "
             "that run will use, or use 'least_squares' with cost_solver='mp'.",
             AdaptiveOnlyBackendWarning, stacklevel=2)
+    if int(getattr(sc_cfg, "reuse_every", 1) or 1) > 1:
+        warnings.warn(
+            f"gradient+SC matching solves the space-charge field at every kick and does not honour "
+            f"reuse_every={int(sc_cfg.reuse_every)} (one solve kept for several kicks) — the match optimises a "
+            "different numerical model than a multiparticle run with that setting.  Set reuse_every=1 to match "
+            "the model that run will use, or use 'least_squares' with cost_solver='mp'.",
+            AdaptiveOnlyBackendWarning, stacklevel=2)
+    if bool(getattr(beam_cfg, "continuous", False)):
+        raise ValueError(
+            "gradient+SC matching does not support continuous (DC) beams: its bunch is tracked with the space "
+            "charge of a bunch.  Use cost_solver='envelope' or 'mp' with a different algorithm.")
     for el in lattice.elements:
         if getattr(el, "is_misaligned", False):
             raise ValueError(

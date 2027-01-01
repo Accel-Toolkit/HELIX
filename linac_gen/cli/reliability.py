@@ -58,7 +58,8 @@ def add_arguments(p) -> None:
     p.add_argument("--allow-partial", action="store_true",
                    help="import: accept a job with missing items")
     p.add_argument("--bundle-fields", action="store_true",
-                   help="export: copy the field-map files into the job")
+                   help="export: copy the lattice's files (field maps and their tables, "
+                        "RFQ vane file, beam file) into the job, where its input looks for them")
     p.add_argument("--quick", action="store_true", help="selftest: the quick checks only")
     p.add_argument("--regression", action="store_true",
                    help="selftest: also compare the public control cases with --before")

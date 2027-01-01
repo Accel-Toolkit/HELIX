@@ -96,7 +96,12 @@ the field maps in multiparticle runs with space charge:
 pair into `interior_markers`: during tracking, an extra recorder row is
 emitted when the walk crosses `z = dz`, attributed to the diagnostic's
 name at `s = s_entry + dz` — in multi-particle *and* envelope modes,
-with or without space charge.  The markers are not lattice elements,
+with or without space charge.  The envelope solver cuts its step at
+`dz`.  A multiparticle run shows the beam at the end of the first half
+integration step at or behind `dz`: at `dz` itself where that is the
+end of a half step, the group's exit included, and at most half a step
+behind it otherwise; a diagnostic at the entrance shows the beam that
+arrives.  The markers are not lattice elements,
 so element positions and `element_exit_idx` are untouched.
 `DIAG_POSITION` cards carrying orbit-correction targets are **not**
 allowed inside a map (correction drivers resolve BPMs as lattice

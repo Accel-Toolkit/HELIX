@@ -722,8 +722,10 @@ class GroupWalk:
                 c[:, [4, 22, 23, 24, 25]] *= clock_ratio
         self.exact = bool(group._static_b)
         self.pipe, self._record = pipe, record
-        z = self.states[1:, 2] - self.s_entry + 1e-9                  # as the tracker looks for a diagnostic
-        self.markers = [(int(np.searchsorted(z, dz)) + 1, dz, m) for dz, m in markers if z[-1] >= dz]
+        # as the tracker looks for a diagnostic
+        from linac_gen.tracking.tracker import marker_half_step
+        at = [(marker_half_step(dz, self.ds, int(self.j[-1])), dz, m) for dz, m in markers]
+        self.markers = [q for q in at if q[0]]                        # (one at the entrance is the tracker's to write)
         n = beam.n_particles
         self.mark = np.zeros(n, dtype=bool)
         self.through = np.zeros(n, dtype=bool)                       # which particles went through the maps anywhere

@@ -517,6 +517,23 @@ def field_map_bundle_sizes(n_int, sc_every, n_bundles):
     return sizes
 
 
+def marker_half_step(dz_mm: float, ds_mm: float, n_half: int):
+    """Behind which half integration step the row of a diagnostic at
+    ``dz_mm`` inside a field map is written (``SHIFT_IN_FIELD_MAP``): the
+    first end of a half step at or behind it.  0 is the entrance, ``n_half``
+    the exit; None for a place beyond the exit, which is never reached.
+
+    The ends of the half steps are counted at their own places ``k * ds/2``.
+    Up to 1.28.1 the place was taken from the reference particle's ``s``,
+    which is added up step by step: far along a line its rounding let a
+    diagnostic that stands exactly at the end of a step wait for the next
+    half step, and one at the exit was never written.  A place within
+    1e-9 mm behind an end counts as that end, as before.
+    """
+    j = max(0, int(np.ceil((float(dz_mm) - 1e-9) / (0.5 * float(ds_mm)))))
+    return j if j <= int(n_half) else None
+
+
 @dataclass(frozen=True)
 class FieldMapStep:
     """One forward ``track_rk4`` call of a field map, as the tracker
@@ -1586,24 +1603,35 @@ class Tracker:
         # SHIFT_IN_FIELD_MAP interior diagnostics (SUPERPOSE containers):
         # record one row per marker at the first sub-step boundary ≥ dz,
         # attributed to the MARKER's name (accuracy = the walk's per-call
-        # ds).  Zero overhead when no markers exist.
+        # ds).  The boundary is found by its number (marker_half_step),
+        # not by the added-up position.  Zero overhead when no markers exist.
         _interior = sorted(getattr(element, "interior_markers", []) or [],
                            key=lambda t: t[0])
         if _interior:
             _mk_s_entry = getattr(element, "_s_entry", self.beam.ref.s)
-            _mk_state = {"i": 0}
+            _mk_at = [marker_half_step(dz_mk, ds, 2 * n_int)
+                      for dz_mk, _mk in _interior]
+            _mk_state = {"i": 0, "half": 0}
 
-            def _record_marker_crossings():
-                z_loc = self.beam.ref.s - _mk_s_entry
+            def _record_marker_crossings(done: int = 1):
+                _mk_state["half"] += done
                 while (_mk_state["i"] < len(_interior)
-                       and _interior[_mk_state["i"]][0] <= z_loc + 1e-9):
+                       and _mk_at[_mk_state["i"]] is not None
+                       and _mk_at[_mk_state["i"]] <= _mk_state["half"]):
                     dz_mk, mk = _interior[_mk_state["i"]]
                     self.recorder.record(self.beam, _mk_s_entry + dz_mk,
                                          element_name=mk.name)
                     _mk_state["i"] += 1
         else:
-            def _record_marker_crossings():
+            def _record_marker_crossings(done: int = 1):
                 return None
+
+        # A diagnostic at the entrance itself: its row now, before the first
+        # step and before a network's walk is made -- either switches the
+        # clock where the group's RF has another frequency than the beam
+        # comes with, and this row shows the beam that arrives.  (A walk
+        # writes the rows from the first half step on.)
+        _record_marker_crossings(0)
 
         # A network in use for this group of superposed maps (surrogates.groups) moves the
         # beam through each half of a bundle in one slice instead of its track_rk4 calls;

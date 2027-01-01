@@ -1092,10 +1092,10 @@ class _Backtracker:
                 local_factor = max(0.0, 1.0 - scc_scale * scc_z)
                 saved = self._sc_factor
                 self._sc_factor = local_factor
-                self._apply_sc_kick_negated(kick_len)
+                self._undo_kick_at(steps[starts[b] + k_steps].ref_before, kick_len)
                 self._sc_factor = saved
             else:
-                self._apply_sc_kick_negated(kick_len)
+                self._undo_kick_at(steps[starts[b] + k_steps].ref_before, kick_len)
             for k in reversed(first):
                 _undo(k, steps[k])
 
@@ -1159,23 +1159,24 @@ class _Backtracker:
                 ref, states[n_half].ref_before if n_half < len(states) else walk_ref)
 
         z = 0.0
-        bundle_ops = []                  # (M1, M2, z_mid, kick length)
+        bundle_ops = []                  # (M1, M2, z_mid, kick length, reference at the kick)
         for b, k_steps in enumerate(field_map_bundle_sizes(n_int, sc_every, n_bundles)):
             blen = bundle_len if k_steps == sc_every else k_steps * ds
             half = blen / 2
             M1 = np.asarray(_fitted_matrix_slice_at(element, ref, half, z),
                             dtype=float)
             _advance(z, z + half, k_steps)
+            ref_mid = ref.copy()
             M2 = np.asarray(_fitted_matrix_slice_at(element, ref, half,
                                                     z + half), dtype=float)
             _advance(z + half, z + blen, k_steps)
             z_mid = ((b + 0.5) * bundle_len if k_steps == sc_every
                      else (b * sc_every + 0.5 * k_steps) * ds)
-            bundle_ops.append((M1, M2, z_mid, blen))
+            bundle_ops.append((M1, M2, z_mid, blen, ref_mid))
             z += blen
 
         # ---- backward pass
-        for M1, M2, z_mid, blen in reversed(bundle_ops):
+        for M1, M2, z_mid, blen, ref_mid in reversed(bundle_ops):
             self._apply_matrix(_invert(M2, element.name))
             if scc_active:
                 scc_z = float(np.interp(z_mid, scc_prof[:, 0],
@@ -1183,10 +1184,10 @@ class _Backtracker:
                 local_factor = max(0.0, 1.0 - scc_scale * scc_z)
                 saved = self._sc_factor
                 self._sc_factor = local_factor
-                self._apply_sc_kick_negated(blen)
+                self._undo_kick_at(ref_mid, blen)
                 self._sc_factor = saved
             else:
-                self._apply_sc_kick_negated(blen)
+                self._undo_kick_at(ref_mid, blen)
             self._apply_matrix(_invert(M1, element.name))
         if jump != 1.0:
             self.beam.particles[self.beam.alive_mask, 4] /= jump
@@ -1195,6 +1196,27 @@ class _Backtracker:
     def _apply_matrix(self, M: np.ndarray) -> None:
         alive = self.beam.alive_mask
         self.beam.particles[alive, :6] = self.beam.particles[alive, :6] @ M.T
+
+    def _undo_kick_at(self, ref_there, ds_mm: float) -> None:
+        """Subtract a space-charge kick that the forward run gave INSIDE a
+        field map, with the reference particle as it was at the place of
+        the kick.
+
+        On the way back through a map the beam's reference stands at the
+        map's exit.  The forward kick was given between the two halves of
+        its bundle, at the energy the reference had there; in a map that
+        changes the energy the kick at the exit's energy is another one
+        (up to 1.28.1 the way back took that, and did not close).  The
+        beam keeps its reference object, with what it knows of the beam;
+        only the state (energy, clock, phase, place) is that of the kick
+        for the moment."""
+        ref = self.beam.ref
+        at_exit = ref.copy()
+        load_reference_state(ref, ref_there)
+        try:
+            self._apply_sc_kick_negated(ds_mm)
+        finally:
+            load_reference_state(ref, at_exit)
 
     def _apply_sc_kick_negated(self, ds_mm: float) -> None:
         """Subtract the forward SC kick.

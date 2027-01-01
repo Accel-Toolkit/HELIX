@@ -359,18 +359,17 @@ replay with normal forward semantics and the calibration is reused.
 Space-charge kicks depend only on particle positions, which the inverse
 of each Strang half-map recovers — so the backward bundle
 `inv(M₂) → SC subtracted → inv(M₁)` undoes the forward
-`M₁ → SC added → M₂` kick-for-kick, with the same kernels.  This is
-exact **per step**, and a short space-charge range closes to ~1e-14.
-Over a long space-charge-dominated line it is *not* exact per particle:
-the PIC field solve (float FFT deposit → solve → interpolate) is not
-bit-reversible, and the tiny seed error is amplified by the collective,
-effectively-chaotic space-charge dynamics through the ~10³ kicks of a
-full linac section.  The recovered **beam moments** stay accurate —
-σ, ε and Twiss close to ~0.2–2.4 % over the whole MEBT+HWR at 5 mA — but
-individual particle trajectories diverge (~0.14 mm median at that
-scale).  Under strong space charge, backtracking reconstructs the
-**beam**, not a per-particle time-reversal (see the space-charge row
-below).
+`M₁ → SC added → M₂` kick-for-kick, with the same kernels, each kick
+at the reference energy of its own place.  Where the way back has what
+the forward run had (no losses, its mesh, a field solve at every kick,
+and a beam with the run's bunch rate and neighbouring bunches) this is
+exact for every particle, over a long line with acceleration as over a
+short one: the way back closes to round-off (see the space-charge row
+below, and [what is not exact](../12_validation/03_known_limitations.md#the-way-back-backtrack-what-is-not-exact) for the cases where it does
+not).  Up to 1.28.1 the kicks
+inside an accelerating field map were undone at the energy of the map's
+exit, which left residuals at the per-cent level; this page used to put
+them down to the space-charge dynamics, which was wrong.
 
 ### What cannot be undone
 
@@ -380,7 +379,7 @@ below).
 | Field maps (cavities, solenoid maps) | undone **exactly** by default (`field_map_mode="rk4"`): each forward kick–drift step is closed-form invertible, and a zero-particle replay of the literal tracker schedule supplies bit-identical per-step references and SET_SYNC_PHASE calibration — full-MEBT round trips close at ~1e-13.  `field_map_mode="linear"` keeps the v1 fitted-matrix inverse (~2 % through strong bunchers); RFQ cells and NCELLS cavities always fall back to it.  A push through surrogate weights (the multiparticle fast path) is undone exactly too, call by call, from the record the forward run leaves on the beam, while the element's settings (its structure among them, such as its step count and aperture, whose change has the weights refuse it; its misalignment aside, which the walk undoes as it stands), its step schedule and the reference at its entrance are still those of the run.  The record of a traversal the native element made alone is taken the same way.  An edit that changes none of them (a marker added, a BPM deleted) leaves the record valid; after one that does (the element's own settings, the step density, an edit upstream that moves the reference at its entrance, the beam's entrance energy) the element is undone as the weights would push it with the current settings, with a caveat that says what changed, unless the native element pushes it both in the run and now.  A beam read from a file carries no record and is undone the same way, with a caveat wherever the weights push the element now or, with the fast path off, would push it with the fast path on |
 | Quadrupole g3–g6 multipole content | undone exactly (position-only kicks re-applied with the opposite sign at the same positions — an IEEE-exact subtraction) |
 | Fixed-grid PIC space charge | a fresh backward solver cannot rebuild the forward run's frozen grid — reuse the forward `pic_solver` (exact) or accept the adaptive-grid fallback (warned).  A beam from a file, or in a new `Beam` object without a copy of the reference particle, does not say that it was injected continuous: with the forward solver it needs `allow_dc_crossing=True`, also where the whole range is behind the first buncher, and there, if the part is a lattice of its own, a copy of the reference particle that the beam had at its entrance.  Nor does it say that it had neighbouring bunches (`train_images`): give it `bunch_train` and `bunch_train_frequency` of the run's beam too |
-| Space charge (collective, per particle) | undone exactly per step — a short 5 mA range closes to ~1e-14 — but over a long SC-dominated line the non-bit-reversible PIC solve seeds an error the collective dynamics amplify through ~10³ kicks.  **Beam moments recover** (σ/ε/Twiss to ~0.2–2.4 % over the full MEBT+HWR at 5 mA); **per-particle trajectories do not** (~0.14 mm median).  Reconstruct the *beam*, not individual particles, under strong SC |
+| Space charge (collective, per particle) | undone exactly, kick by kick, each at the reference energy of its place: without losses and with the forward run's mesh (its own solver, or an adaptive mesh) every particle returns to round-off, also through accelerating field maps (a made-up cavity, protons from 2.5 to 2.86 MeV at 40 mA: worst particle 2×10⁻¹³ of the rms size).  On a long line the errors of all kicks add up, to 10⁻⁹ of the rms size or less.  Not exact: a forward run with losses (the lost charge is not known backwards), a fixed mesh that a new solver has to fit again (row above), a forward run that keeps one field solve for several kicks (`reuse_every` above 1; HELIX warns), and a beam without the run's bunch rate or neighbouring bunches ([known limitations](../12_validation/03_known_limitations.md#the-way-back-backtrack-what-is-not-exact)) |
 | DC ↔ bunched transition | a bunched beam inverts through RF elements exactly; reconstructing the **DC** beam upstream of the first buncher is an explicit opt-in (`allow_dc_crossing=True`).  Where the first RF has another frequency than the beam was created with, its one period and its charge are taken back with the opt-in, and without it for a beam straight from a run through the line, as in the GUI.  The bunches of a beam from a file have the rate of the line's first RF with the opt-in, unless another one is stated (`bunch_frequency_MHz`).  Of a part of the line kept as a lattice of its own the first RF is taken for the first of all, unless the reference particle of its entrance is a copy of the beam's from there |
 | Lattice commands | not "executed" backward — their effects are honoured through the replay table |
 

@@ -45,7 +45,9 @@ def test_a_named_method_without_a_session():
     assert cfg == want and cfg.method == "tsc_adaptive"
     assert info == {"source": "sc_method", "method": "tsc_adaptive",
                     "grid": 48, "grid_extent_sigma": 6.0,
+                    "green_build": want.green_build,
                     "dc_kernel": "uniform", "csr": False}
+    assert info["green_build"] in ("exact", "symmetric")      # the build that runs, by name
 
 
 def test_a_named_method_keeps_the_sessions_other_settings():

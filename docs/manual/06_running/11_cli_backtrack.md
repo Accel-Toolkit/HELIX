@@ -98,19 +98,31 @@ integration step is undone in closed form.  The
 `--validate` gate (5 %) is then only ever tripped by genuine input
 problems (heavy losses, wrong energy, unmatched design-mode Twiss).
 
-!!! note "That float-round-off figure is the space-charge-free closure"
-    The 3×10⁻¹⁵ above is the optics + RF closure — the field-map/RF
-    inverse itself is exact.  Under **strong space charge** the
-    reconstruction recovers the beam *envelope* (σ/ε/Twiss close to
-    ~0.2–2.4 % over the full MEBT+HWR at 5 mA) but **not** individual
-    particle trajectories (~0.14 mm median per-particle error at that
-    scale): the PIC field solve is not bit-reversible and the
-    collective, effectively-chaotic SC dynamics amplify the seed error
-    through the ~10³ kicks of a full section.  `--validate` gates on the
-    **σ** closure, which is the quantity that stays accurate — so it
-    remains a good gate; the per-particle rms residual line shows the
-    trajectory error for information.  Backtrack the *beam*, not
-    per-particle histories, when SC is significant.
+!!! note "With space charge the exact inverse closes to round-off too"
+    A space-charge kick changes the angles and the energy as a function of
+    the particles' positions alone, so the way back subtracts exactly what
+    the forward run added, kick by kick, each at the reference energy of
+    its own place.  Without losses, and with the mesh of the forward run
+    (its own solver, or an adaptive mesh), every particle returns to
+    round-off.  Measured on a made-up accelerating cavity (protons from
+    2.5 to 2.86 MeV, 40 mA, 12 kicks inside the map): worst particle
+    2×10⁻¹³ of the rms size with the run's own solver, 7×10⁻¹² with a new
+    solver and an adaptive mesh.
+
+    Up to 1.28.1 this held only where the energy does not change inside a
+    field map.  The kicks inside an accelerating map were undone at the
+    energy of the map's exit, which left residuals at the per-cent level;
+    an earlier version of this page put them down to the space-charge
+    dynamics.  That was wrong.
+
+    What does not close: a forward run with losses (the lost charge is
+    not known on the way back, see below), a fixed mesh that a new
+    solver has to fit again (HELIX says so and uses an adaptive mesh), a
+    forward run that keeps one field solve for several kicks
+    (`reuse_every` above 1; HELIX warns), and a beam that does not carry
+    the run's bunch rate or its neighbouring bunches.  The page of
+    [known limitations](../12_validation/03_known_limitations.md#the-way-back-backtrack-what-is-not-exact)
+    has these cases one by one.
 
 The σ are compared on the same particles: those of the supplied exit
 beam that survive the re-track.  Particles the re-track loses at an

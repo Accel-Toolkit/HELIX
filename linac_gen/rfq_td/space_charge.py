@@ -127,8 +127,16 @@ class PeriodicTrainSpaceCharge:
                 self.nx, self.nx, h, h, kk)) for kk in ks])
             # kept where no other array can start or end flush against it,
             # so the spectral product always takes numpy's vectorised loop
-            # (repeatable runs; see PIC's _precompute_greens_fft)
-            hit = (_guarded_copy(G), ks)
+            # (repeatable runs; see PIC's _precompute_greens_fft) -- and in
+            # the spectrum's own memory order: numpy's rfft2 hands the two
+            # transverse axes back swapped in memory, np.stack keeps that,
+            # and the product of such a G with the charge spectrum goes
+            # piece by piece through numpy's copy buffer.  Where that buffer
+            # happens to lie flush against the spectrum the first elements
+            # take the scalar loop and round differently: 1 run in 10
+            # differed in its last digits up to 1.28.1.  The values are the
+            # same either way.
+            hit = (_guarded_copy(np.ascontiguousarray(G)), ks)
             self.n_green += 1
             nbytes = hit[0].nbytes
             while self._cache and (

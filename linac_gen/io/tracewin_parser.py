@@ -530,6 +530,11 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
             prefix_abs = os.path.join(field_map_path, raw_name)
         else:
             prefix_abs = os.path.join(base_dir, raw_name)
+        if os.path.isabs(raw_name) or (field_map_path is not None
+                                       and field_map_path_is_absolute):
+            # the deck finds this map at one absolute place only: a copy of
+            # the deck in another folder does too (reliability jobs)
+            _named_absolutely(prefix_abs)
 
         # Negative geom = TraceWin's second-order off-axis expansion
         # flag, which HELIX does not implement (first-order paraxial
@@ -675,6 +680,16 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
 
     # Stateful field map path (set by FIELD_MAP_PATH card)
     field_map_path: str | None = None
+    field_map_path_is_absolute = False      # as the card wrote it
+
+    def _named_absolutely(path) -> None:
+        """Note on the lattice that the deck names this file (a map's name
+        without its endings, or a vane file) by an absolute path
+        (``lattice.absolute_files``)."""
+        named = getattr(lattice, "absolute_files", None)
+        if named is None:
+            named = lattice.absolute_files = set()
+        named.add(os.path.abspath(str(path)))
 
     # SET_SYNC_PHASE applies to the **next** card of a cavity or a field map,
     # as in TraceWin: the θᵢ of a FIELD_MAP is then the synchronous phase
@@ -1165,7 +1180,8 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                 elif keyword == "FIELD_MAP_PATH":
                     kw = parse_positionals(SCHEMA["FIELD_MAP_PATH"], params)
                     p = kw["path"]
-                    if not os.path.isabs(p):
+                    field_map_path_is_absolute = os.path.isabs(p)
+                    if not field_map_path_is_absolute:
                         p = os.path.join(base_dir, p)
                     field_map_path = p
 
@@ -1689,6 +1705,8 @@ def parse_tracewin(filepath, strict=False, base_dir=None):
                         lattice.rfq_geom_file = os.path.abspath(
                             raw_vane if os.path.isabs(raw_vane)
                             else os.path.join(base_dir, raw_vane))
+                        if os.path.isabs(raw_vane):
+                            _named_absolutely(raw_vane)
                     if keyword == "RFQ_GAP_RMS_FFS" and len(params) >= 2:
                         # kept for the time-domain RFQ solver (the
                         # per-cell model has no use for them)

@@ -350,6 +350,62 @@ same contract applies to `sc_backend="halo"` (2026-07): the learned
 defect corrector has no backward model, so the backward walk refuses
 unless `approximate_backtracking=True` accepts the plain-PIC undo.
 
+### The way back (`backtrack`): what is not exact
+
+The inverse of the optics, of the field maps and of space charge is exact
+([what cannot be undone](../02_concepts/03_tracking_modes.md#what-cannot-be-undone)).
+Not exact, or not knowable:
+
+- **Losses.**  The charge of the particles that the forward run lost is not
+  known on the way back: the reconstruction is that of the survivors.
+- **`NCELLS` cavities and RFQ cells** are undone with fitted matrices (the
+  linear way back), not step by step.
+- **A `HELIX_SC_GRID` card**: the way back across it is not exact; HELIX
+  warns.
+- **A field solve kept for several kicks** (`reuse_every` above 1 in the
+  forward run): the way back solves at every kick; HELIX warns.
+- **The bunch rate of a beam that a script puts together.**  A new `Beam`
+  made from the particles behind RF of another frequency than the beam's
+  takes the clock there as its bunch rate (half the charge behind a cavity
+  at twice the beam's frequency), and the way back does not close.  State
+  the rate (`bunch_frequency_MHz`, `beam.state_rate`).
+- **Neighbouring bunches** (`train_images`):
+    - a beam from a file does not say that it had neighbours: give it
+      `bunch_train` and `bunch_train_frequency` of the run's beam;
+    - inside a first buncher or cavity that is a field map, the way back
+      counts the neighbours that the forward run did not yet have there
+      (0.1 % of the rms sizes at 20 mA on one test line, and several per
+      cent where space charge dominates; without neighbouring bunches,
+      `train_images=False`, it closes);
+    - a beam that a script puts back by hand keeps its mark, so a second run
+      has neighbours from its start;
+    - after a walk back with `allow_dc_crossing` a restored exit bunch has no
+      neighbours any more.
+
+### A continuous beam up to its first RF: corners
+
+- A beam that passes an electrostatic lens in front of the first RF gets no
+  neighbouring bunches.
+- A scan of the only main cavity behind a harmonic buncher has a step at
+  exactly 0 V: there is no main RF at 0 V, and the particles are one bunch of
+  the buncher; from the smallest voltage on they are one period of the main RF.
+- `periodic_phase` where the local RF frequency is not a whole multiple of
+  the bunch rate (to 0.001 in their ratio: a detuned harmonic buncher): the
+  phases are not folded there, with a warning, and the run stops with an
+  error if phases were folded before that place.
+- A stated bunch rate (`bunch_frequency_MHz`) that is not the train's: the
+  neighbours stand whole RF periods away, so a `FREQ` card behind the RF
+  changes the result.
+
+### Results files of 1.27.0 and older: the Green-function build of a torch run
+
+`provenance/` names the build of the space-charge Green's function
+(`sc_green_build`).  A results file written by 1.27.0 or an older version with
+the torch space-charge backend and `sc_green_build = symmetric` names a build
+that did not run: up to 1.27.0 the torch solver always built the exact one.
+From 1.28.0 on the name is the build that ran.  The two builds give the same
+kernel within rounding, so the results themselves are not affected.
+
 ### Release-hardening tasks (accepted as such in review, 2026-07)
 
 Two deliberate deferrals, neither a correctness defect in current

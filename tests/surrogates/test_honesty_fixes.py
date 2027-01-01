@@ -21,7 +21,7 @@ WEIGHTS = "linac_gen/surrogates/weights/7429fb95147c412d/FMAP_001"
 DECK = "examples/pipii/mebt/mebt.dat"
 
 
-@needs("examples/pipii/mebt/mebt.dat")
+@needs("examples/pipii/mebt/mebt.dat", "Fields")
 def test_register_multi_completes(capsys):
     import os
     if not os.path.isdir(WEIGHTS):

@@ -369,6 +369,89 @@ def test_a_diagnostic_at_the_end_of_a_step_has_the_beam_there():
     assert np.array_equal(np.asarray(r.sigma_matrix)[i], np.asarray(r.sigma_matrix)[row])
 
 
+def test_diagnostics_at_the_ends_of_steps_far_along_a_line():
+    """Far along a line the reference's position, added up step by step, is rounded by more than the 1e-9 mm once allowed
+    for it.  The half step of a diagnostic is found by its number: one at the end of a step has the beam of the tracker's
+    own row there (to the last bit, with the network as through the maps), one at the group's exit is written at all,
+    and one at the entrance has the beam that arrives.  Up to 1.28.1 the first kind came half a step late and the
+    second never."""
+    from linac_gen.core.simulation import Simulation
+    from linac_gen.distributions.factory import create_beam
+    from linac_gen.elements.marker import Marker
+    lattice, beam, _sc = load(200, current=0.0)
+    lattice.elements = lattice.elements[PLAIN:]
+    group = lattice.elements[0] = copy.deepcopy(lattice.elements[0])
+    place = _place(PLAIN)
+    ends = [float(q) for q in place.edges[2::2]]
+    marks = [0.0, *ends[:-1], 3.0 * place.ds, 7.0 * place.ds, float(place.edges[-1])]
+    group.interior_markers = [(q, Marker(f"AT{i}")) for i, q in enumerate(sorted(set(marks)))]
+    n_marks = len(group.interior_markers)
+
+    def far(**options):
+        b = create_beam(beam, seed=11)
+        b.ref.s = 31234.567
+        return Simulation(copy.deepcopy(lattice), b, space_charge=None, record_substeps=True, **options).run()
+
+    maps = far()
+    registry.register_group(network(PLAIN), group.name)
+    nets = far()
+    assert nets.group_networks[0]["used"]
+    for r in (maps, nets):
+        names, s, sigma = list(r.element_names), np.asarray(r.s), np.asarray(r.sigma_matrix)
+        rows = [names.index(f"AT{i}") for i in range(n_marks)]
+        assert np.allclose(s[rows] - 31234.567, [q for q, _m in group.interior_markers], rtol=0.0, atol=1e-6)
+        compared = 0
+        for i in rows[1:-1]:                                  # at the ends of steps: the tracker's own row there
+            twins = [j for j in range(len(s)) if abs(s[j] - s[i]) < 1e-6 and not names[j].startswith("AT")]
+            if twins:
+                assert np.array_equal(sigma[i], sigma[twins[0]]), names[i]
+                compared += 1
+        assert compared >= len(ends) - 1
+        assert np.array_equal(sigma[rows[0]], sigma[0])                           # the entrance: the beam as it starts
+        assert np.array_equal(sigma[rows[-1]], sigma[r.element_exit_idx[0]])      # the exit: the group's own last row
+    both = [[(n, float(q)) for n, q in zip(r.element_names, r.s, strict=True) if n.startswith("AT")] for r in (maps, nets)]
+    assert both[0] == both[1] and len(both[0]) == n_marks
+
+
+def test_a_diagnostic_at_the_entrance_of_a_group_that_sets_another_clock():
+    """The group's cavity runs at twice the frequency the beam comes with, and no FREQ card stands in front: the group
+    switches the clock as it begins, which doubles every phase.  A diagnostic at the entrance shows the beam that
+    arrives, in the clock it arrives with, through the maps and with the network alike (the network's walk switches
+    the clock when it is made, so the row has to be written before that)."""
+    from linac_gen.core.simulation import Simulation
+    from linac_gen.distributions.factory import create_beam
+    from linac_gen.elements.marker import Marker
+    lattice, beam, _sc = load(200, current=0.0, frequency=175.0)
+    lattice.elements = [e for e in lattice.elements if type(e).__name__ != "Freq"]
+    i = next(i for i, e in enumerate(lattice.elements) if G.is_group(e) and e.name == "SUPERP_002")
+    group = lattice.elements[i]
+    cavity = group.children[0][1]
+    cavity.ke, cavity.phase, cavity.p_flag = 40.0, -40.0, 0
+    place = next(p for p in places(lattice, beam) if p.index == i)
+    group.interior_markers = [(0.0, Marker("AT_ENTRANCE")), (float(place.edges[2]), Marker("AT_STEP_END")),
+                              (float(place.edges[-1]), Marker("AT_EXIT"))]
+    net = perfect(place)
+
+    def rows(with_network):
+        registry.clear()
+        if with_network:
+            registry.register_group(net, group.name)
+        r = Simulation(copy.deepcopy(lattice), create_beam(beam, seed=11), space_charge=None).run()
+        assert any(q["used"] and q["element"] == group.name for q in getattr(r, "group_networks", ())) == with_network
+        names = list(r.element_names)
+        return {n: (float(np.asarray(r.ref_phi_s)[names.index(n)]),
+                    float(np.sqrt(np.asarray(r.sigma_matrix)[names.index(n)][4, 4])), names.index(n))
+                for n in ("AT_ENTRANCE", "AT_STEP_END", "AT_EXIT")}, r
+
+    (maps, r_maps), (nets, _r) = rows(False), rows(True)
+    before = r_maps.element_exit_idx[i - 1]                           # the row behind the drift in front of the group
+    assert maps["AT_ENTRANCE"][1] == float(np.sqrt(np.asarray(r_maps.sigma_matrix)[before][4, 4]))
+    assert nets["AT_ENTRANCE"][:2] == maps["AT_ENTRANCE"][:2]
+    assert maps["AT_STEP_END"][1] > 1.9 * maps["AT_ENTRANCE"][1]      # (behind it the phases are in the doubled clock)
+    for name in ("AT_STEP_END", "AT_EXIT"):
+        assert nets[name][0] == maps[name][0] and abs(nets[name][1] / maps[name][1] - 1.0) < 2e-3
+
+
 def test_the_way_between_the_ends_of_a_slice():
     """x and y between two places with their slopes: the cubic through them, exact for a constant force; phase and energy
     straight."""
